@@ -47,6 +47,14 @@ static state_id_t unimplemented_next_state(const input_t *const input) {
 //     return STATE_FAKE_HEARTBEAT;
 // }
 
+// Whether a TAKE_PHOTO override is due: its time has come, or UTC isn't known (then it's taken as soon as possible, see
+// picture_capture_on_enter())
+static bool photo_override_due(const input_t *const input) {
+    if (!input->override_take_photo)
+        return false;
+    return !input->utc_valid || input->override_photo_time == 0 || (int32_t)(input->current_utc - input->override_photo_time) >= 0;
+}
+
 static state_id_t low_power_idle_next_state(const input_t *const input) {
     if (input->battery_level > RECOVERED_BATTERY_LEVEL)
         return STATE_IDLE;
@@ -61,7 +69,7 @@ static state_id_t idle_next_state(const input_t *const input) {
         return STATE_UHF_PASS;
     if (input->sband_pass_pending)
         return STATE_SBAND_PASS;
-    if ((!input->photo_taken_for_downlink && input->in_sunlight) || input->override_take_photo)
+    if ((!input->photo_taken_for_downlink && input->in_sunlight) || photo_override_due(input))
         return STATE_PICTURE_CAPTURE;
     if (!input->perovskite_data_ready_for_downlink && input->in_sunlight)
         return STATE_PEROVSKITE_CAPTURE;
@@ -79,10 +87,12 @@ static state_id_t perovskite_capture_next_state(const input_t *const input) {
     return STATE_PEROVSKITE_CAPTURE;
 }
 
+// The display task clears override_take_photo in the same input update that sets photo_taken_for_downlink. Waiting for
+// both matters for an override: an earlier photo still waiting for downlink already has photo_taken_for_downlink set
+// (the override replaces that photo)
 static state_id_t picture_capture_next_state(const input_t *const input) {
-    // TODO: picture capture MUST clear override_take_photo before this
     // TODO: add timeout?
-    if (input->photo_taken_for_downlink)
+    if (input->photo_taken_for_downlink && !input->override_take_photo)
         return STATE_IDLE;
     return STATE_PICTURE_CAPTURE;
 }
@@ -125,6 +135,10 @@ static state_id_t reflash_next_state(const input_t *const input) {
 // Initialises the display, then puts the student picture on it. The display task runs its commands in
 // order, so the image is only drawn once initialisation has finished.
 static void picture_capture_on_enter(state_id_t previous_state, const input_t *const input) {
+    if (input->override_take_photo && !input->utc_valid && input->override_photo_time != 0) {
+        warning("states: UTC not set, taking the TAKE_PHOTO picture now instead of at %lu\n", (unsigned long)input->override_photo_time);
+    }
+
     command_t init_cmd = get_display_init_command();
     status_t status = enqueue_command(&init_cmd);
     if (status != SUCCESS) {
@@ -132,8 +146,8 @@ static void picture_capture_on_enter(state_id_t previous_state, const input_t *c
         return; // no point drawing on a display that will not be initialised
     }
 
-    // TODO: show the student's picture once there is a buffer for it; PVDX logo for now
-    command_t image_cmd = get_display_image_command(IMAGE_BUFFER_PVDX);
+    // The student's picture uplinked and saved in MRAM (display_store_image()), or the PVDX logo if none has been saved
+    command_t image_cmd = get_display_stored_image_command();
     status = enqueue_command(&image_cmd);
     if (status != SUCCESS) {
         warning("states: failed to enqueue student picture display command (status %d)\n", status);

@@ -47,6 +47,8 @@ typedef struct { // preliminary contents; still under discussion
     bool perovskite_data_ready_for_downlink;
     // Filled in by the task manager itself; never sent as an input update
     TickType_t current_tick;
+    uint32_t current_utc; // Unix time, valid if utc_valid (see utc_get())
+    bool utc_valid;
     TickType_t last_transition_tick; // when the current state was entered
     TickType_t last_reflash_tick;    // exception: set by reflash_on_enter through LAST_REFLASH_TICK_UPDATE
     // Set by the UHF task while the ground has a pass open, from the pass type on its SYN (PUSP_NOTIF_SBAND_PASS). At most
@@ -55,7 +57,10 @@ typedef struct { // preliminary contents; still under discussion
     bool uhf_pass_pending;   // UHF-only pass
     bool reflash_in_progress;
     bool safe_to_disable_radio; // any time this is set to true, the radio should assume it might be disabled
+    // TAKE_PHOTO uplinked (sent once the pass ends): take a picture at override_photo_time. Cleared by the display task
+    // once the photo is taken
     bool override_take_photo;
+    uint32_t override_photo_time; // Unix time to take it at, 0 for as soon as possible
     power_override_t power_state_override;
 } input_t;
 
@@ -74,7 +79,7 @@ typedef enum { // preliminary contents; still under discussion
     REFLASH_PROGRESS_UPDATE,
     LAST_REFLASH_TICK_UPDATE, // sent by reflash_on_enter
     SAFE_DISABLE_RADIO_UPDATE,
-    OVERRIDE_TAKE_PHOTO_UPDATE,
+    OVERRIDE_TAKE_PHOTO_UPDATE, // override_take_photo and override_photo_time
     POWER_STATE_OVERRIDE_UPDATE,
     NUM_INPUT_UPDATE_OPTIONS
 } input_update_t;
