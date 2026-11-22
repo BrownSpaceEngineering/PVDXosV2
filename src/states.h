@@ -1,7 +1,7 @@
 /**
  * states.h
  *
- * Describes the states, inputs, and transitions of the PVDX state machine. 
+ * Describes the states, inputs, and transitions of the PVDX state machine.
  *
  * Created: October 9, 2026
  * Authors: Aanya K Agrawal, Thomas Ha
@@ -30,9 +30,9 @@ typedef enum { // preliminary contents; still under discussion
 } state_id_t;
 
 typedef enum {
-	AUTO, 
-	FORCE_LOW,
-	FORCE_HIGH
+    AUTO,
+    FORCE_LOW,
+    FORCE_HIGH
 } power_override_t;
 
 typedef struct { // preliminary contents; still under discussion
@@ -48,13 +48,15 @@ typedef struct { // preliminary contents; still under discussion
     // Filled in by the task manager itself; never sent as an input update
     TickType_t current_tick;
     TickType_t last_transition_tick; // when the current state was entered
-    TickType_t last_reflash_tick; // exception: set by reflash_on_enter through LAST_REFLASH_TICK_UPDATE
-    bool sband_pass_pending; // this does not guarantee a transition to STATE_SBAND_PASS
-    bool uhf_pass_pending;
+    TickType_t last_reflash_tick;    // exception: set by reflash_on_enter through LAST_REFLASH_TICK_UPDATE
+    // Set by the UHF task while the ground has a pass open, from the pass type on its SYN (PUSP_NOTIF_SBAND_PASS). At most
+    // one is set. CFDP only runs in STATE_UHF_PASS and STATE_SBAND_PASS
+    bool sband_pass_pending; // UHF + S-band pass: every CFDP PDU goes down on S-band
+    bool uhf_pass_pending;   // UHF-only pass
     bool reflash_in_progress;
     bool safe_to_disable_radio; // any time this is set to true, the radio should assume it might be disabled
     bool override_take_photo;
-    power_override_t power_state_override; 
+    power_override_t power_state_override;
 } input_t;
 
 typedef enum { // preliminary contents; still under discussion
@@ -72,18 +74,18 @@ typedef enum { // preliminary contents; still under discussion
     REFLASH_PROGRESS_UPDATE,
     LAST_REFLASH_TICK_UPDATE, // sent by reflash_on_enter
     SAFE_DISABLE_RADIO_UPDATE,
-    OVERRIDE_TAKE_PHOTO_UPDATE, 
+    OVERRIDE_TAKE_PHOTO_UPDATE,
     POWER_STATE_OVERRIDE_UPDATE,
     NUM_INPUT_UPDATE_OPTIONS
 } input_update_t;
 
 struct input_update_data {
-	uint32_t input_update_bitmask; // bitmask of input_update_t 
-	input_t new_values;
+    uint32_t input_update_bitmask; // bitmask of input_update_t
+    input_t new_values;
 };
 
 // cursed transition_checker_t function pointer
-typedef state_id_t (*transition_checker_t)(const input_t* const input);
+typedef state_id_t (*transition_checker_t)(const input_t *const input);
 
 // Runs once, in the task manager, each time a state is entered, after its task list has been applied.
 // Must be short and non-blocking, and must not cause a transition itself: to change an input, send an
@@ -91,9 +93,9 @@ typedef state_id_t (*transition_checker_t)(const input_t* const input);
 typedef void (*entry_action_t)(state_id_t previous_state, const input_t *const input);
 
 typedef struct {
-	pvdx_task_t *enabled_tasks[MAX_ENABLED_TASKS];
-	transition_checker_t fetch_next_state;
-	entry_action_t on_enter; // NULL if the state has no entry action
+    pvdx_task_t *enabled_tasks[MAX_ENABLED_TASKS];
+    transition_checker_t fetch_next_state;
+    entry_action_t on_enter; // NULL if the state has no entry action
 } state_t;
 
 // Filled in by init_states(); read-only after that
