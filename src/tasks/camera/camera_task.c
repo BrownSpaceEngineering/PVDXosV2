@@ -9,6 +9,7 @@
 #include "os_delay.h"
 #include "semphr.h"
 #include "task_list.h"
+#include "telemetry/telemetry.h"
 
 static volatile bool stop_requested = false;
 static StaticSemaphore_t stop_ack_storage;
@@ -103,13 +104,12 @@ status_t camera_capture(void) {
     }
     // Asleep whenever this returns, so a disabled camera task leaves the camera asleep too
     arducam_sleep();
-    if (camera_stop_requested()) {
-        return ERROR_TASK_DISABLED;
-    }
-    if (status != SUCCESS && status != ERROR_TASK_DISABLED) {
+    const status_t result = camera_stop_requested() ? ERROR_TASK_DISABLED : status;
+    telemetry_update_camera_data(result, (uint8_t)ARDUCAM_DEFAULT_RESOLUTION);
+    if (result != SUCCESS && result != ERROR_TASK_DISABLED) {
         device_report_failure(CAMERA_ID);
     }
-    return status;
+    return result;
 }
 
 void exec_command_camera(command_t *const p_cmd) {
