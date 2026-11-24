@@ -15,6 +15,8 @@
 
 #include "main.h"
 
+#include <string.h>
+
 #include "../bootloader/src/image_format.h"
 #include "SEGGER_RTT.h"
 #include "arducam_driver.h"
@@ -33,6 +35,7 @@
 #include "os_delay.h"
 #include "rtos_start.h"
 #include "task_list.h"
+#include "tasks/adcs/adcs_persist.h"
 #include "tasks/task_manager/task_manager_task.h"
 #include "telemetry/telemetry.h"
 #include "tests/test.h"
@@ -52,28 +55,8 @@ cosmic_monkey_task_arguments_t cm_args = {0};
 // draws from a drained pack. It waits at most BURN_MAX_CHARGE_WAIT_MINUTES, the whole of it if no fuel gauge answers,
 // and then burns anyway, since never deploying would end the mission.
 // TODO(blocked on power team): the charge the burn needs, and the longest the packs could take to reach it
-#define BURN_MIN_SOC_PCT             50.0f
+#define BURN_MIN_SOC_PCT 50.0f
 #define BURN_MAX_CHARGE_WAIT_MINUTES (24u * 60u)
-
-// Logs (and clears) the report stage 2 of the bootloader leaves in backup RAM about checking flash against MRAM
-static void log_boot_report(void) {
-    static const char *const golden_states[] = {"valid", "written from flash", "write failed", "unreadable", "disabled (NO_MRAM)"};
-    volatile boot_report_t *report = (volatile boot_report_t *)BOOT_REPORT_ADDR;
-    if (report->magic != BOOT_REPORT_MAGIC) {
-        warning_impl("[!] No bootloader flash report\n");
-        return;
-    }
-    const char *golden =
-        report->golden_state < sizeof(golden_states) / sizeof(golden_states[0]) ? golden_states[report->golden_state] : "unknown";
-    telemetry_update_last_bootloader(report->stage2_index);
-    info_impl("[+] Bootloader (stage 2 copy %u): golden copy %s, MRAM status 0x%02x\n", report->stage2_index, golden, report->mram_status);
-    info_impl("[+] Bootloader blocks: %u checked, %u repaired, %u failed\n", report->blocks_checked, report->blocks_repaired,
-              report->blocks_failed);
-    if (report->blocks_failed != 0) {
-        warning_impl("[!] Bootloader could not repair every flash block\n");
-    }
-    report->magic = 0; // So a stale report is never logged after a reset that skipped the bootloader
-}
 
 static status_t PVDX_init(void) {
     // Segger Buffer 0 is pre-configured at compile time according to segger documentation
@@ -202,6 +185,69 @@ static bool read_lowest_pack_soc(float *const p_soc_pct) {
     return any_valid;
 }
 
+/* ---------- REFLASH RECORD IN MRAM ---------- */
+
+// Kept after the burn record, in its region: both are main.c's boot bookkeeping
+#define REFLASH_RECORD_OFFSET 0x100u
+
+// Boots on which the bootloader repaired flash from the MRAM golden copy
+typedef struct {
+    uint32_t count;
+    uint32_t timestamps[8]; // newest first: the last UTC the ADCS task saved before that reflash's reset, 0 if none
+} reflash_record_t;
+
+_Static_assert(MRAM_RECORD_OVERHEAD + sizeof(burn_record_t) <= REFLASH_RECORD_OFFSET, "the burn record runs into the reflash record");
+_Static_assert(REFLASH_RECORD_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(reflash_record_t) <= MRAM_BURN_RECORD_SIZE,
+               "the reflash record must fit its MRAM region");
+
+// Loads the reflash record, adds this boot to it if the bootloader repaired flash, and puts it in telemetry. A NO_MRAM
+// build keeps nothing, so it always reports 0 reflashes
+static void record_reflash(bool reflashed) {
+    reflash_record_t record = {0};
+#ifdef NO_MRAM
+    (void)reflashed;
+#else
+    if (!mram_record_load(MRAM_REGION_BURN_RECORD, REFLASH_RECORD_OFFSET, &record, sizeof(record))) {
+        record = (reflash_record_t){0};
+    }
+    if (reflashed) {
+        // UTC isn't restored until the ADCS task starts, so the time is the last one it saved (at most a minute before
+        // the reset, unless the satellite was off)
+        uint32_t last_saved_utc = 0;
+        memmove(&record.timestamps[1], &record.timestamps[0], sizeof(record.timestamps) - sizeof(record.timestamps[0]));
+        record.timestamps[0] = adcs_persist_load_utc(&last_saved_utc) ? last_saved_utc : 0;
+        record.count++;
+        if (!mram_record_save(MRAM_REGION_BURN_RECORD, REFLASH_RECORD_OFFSET, &record, sizeof(record))) {
+            warning_impl("[!] Could not write the reflash record to every MRAM chip\n");
+        }
+        info_impl("[+] Reflash %lu recorded\n", (unsigned long)record.count);
+    }
+#endif
+    telemetry_update_reflashes(record.count, record.timestamps);
+}
+
+// Logs (and clears) the report stage 2 of the bootloader leaves in backup RAM about checking flash against MRAM
+static void log_boot_report(void) {
+    static const char *const golden_states[] = {"valid", "written from flash", "write failed", "unreadable", "disabled (NO_MRAM)"};
+    volatile boot_report_t *report = (volatile boot_report_t *)BOOT_REPORT_ADDR;
+    if (report->magic != BOOT_REPORT_MAGIC) {
+        warning_impl("[!] No bootloader flash report\n");
+        record_reflash(false);
+        return;
+    }
+    const char *golden =
+        report->golden_state < sizeof(golden_states) / sizeof(golden_states[0]) ? golden_states[report->golden_state] : "unknown";
+    telemetry_update_last_bootloader(report->stage2_index);
+    info_impl("[+] Bootloader (stage 2 copy %u): golden copy %s, MRAM status 0x%02x\n", report->stage2_index, golden, report->mram_status);
+    info_impl("[+] Bootloader blocks: %u checked, %u repaired, %u failed\n", report->blocks_checked, report->blocks_repaired,
+              report->blocks_failed);
+    if (report->blocks_failed != 0) {
+        warning_impl("[!] Bootloader could not repair every flash block\n");
+    }
+    record_reflash(report->blocks_repaired != 0);
+    report->magic = 0; // So a stale report is never logged after a reset that skipped the bootloader
+}
+
 int main(void) {
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
@@ -256,9 +302,8 @@ int main(void) {
     save_burn_record(&burn_record);
     // Called outside info(): in RELEASE builds info() compiles out, but this should always be printed
     info_impl("[+] Boot %lu; burn wire %s (%lu attempts), %lu s of the burn wait and %lu s of the charge wait done\n",
-              (unsigned long)burn_record.boot_count, burn_record.burned ? "burned" : "not burned",
-              (unsigned long)burn_record.burn_attempts, (unsigned long)burn_record.elapsed_wait_s,
-              (unsigned long)burn_record.charge_wait_s);
+              (unsigned long)burn_record.boot_count, burn_record.burned ? "burned" : "not burned", (unsigned long)burn_record.burn_attempts,
+              (unsigned long)burn_record.elapsed_wait_s, (unsigned long)burn_record.charge_wait_s);
 
     if (!burn_record.burned) {
         // Wait out the rest of BURN_WAIT_MINUTES, saving progress every BURN_RECORD_SAVE_PERIOD_S so that a reboot

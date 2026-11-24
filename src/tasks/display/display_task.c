@@ -260,6 +260,7 @@ void exec_command_display(command_t *const p_cmd) {
             fatal("display: Invalid operation! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
             break;
     }
+    telemetry_update_display_result(p_cmd->result);
 }
 
 /**
