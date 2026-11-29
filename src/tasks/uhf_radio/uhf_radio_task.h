@@ -25,6 +25,11 @@
 #define UHF_FREQ_HZ 437765000UL
 #define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps. Not yet related to the real output power of the board
 #define UHF_PHY_CONFIG AT86_MR_FSK
+// AT86_MR_FSK runs in coded RAW mode: no PHR, no chip FCS, and a fixed receive length
+#define UHF_PHY_IS_RAW (UHF_PHY_CONFIG == AT86_MR_FSK)
+// TODO(temp): placeholder. RAW mode has no PHR, so every uplink frame must be exactly this many bytes, and the ground
+// station must pad to it. DATASHEET(verify): FSKRRXFL counts decoded octets, not coded bits (6.10.5.5 does not say)
+#define UHF_RX_FRAME_LEN 512
 
 #define UHF_STATE_TIMEOUT_MS 50 // How long uhf_chip_setup() waits for the radio to change state
 #define UHF_SETUP_RETRY_MS 5000 // How long to wait before retrying a failed uhf_chip_setup(). Less than the watchdog timeout
@@ -330,7 +335,7 @@ typedef enum {
     AT86_O_QPSK_LEG = 0,              // Used for testing, 250 kb/s
     AT86_MR_O_QPSK_100CH_6_2_5KB = 1, // 6.25 KChip/s, 6.25 kb/s
     AT86_MR_O_QPSK_100CH_12_5KB = 2,  // 100 KChip/s, 12.5 kb/s
-    AT86_MR_FSK = 3                   // 2-GFSK, BT = 0.5, h = 0.5, 50 ksymbol/s (50 kb/s uncoded), RSC FEC
+    AT86_MR_FSK = 3                   // 2-GFSK, BT = 0.5, h = 0.5, 50 ksymbol/s (50 kb/s uncoded), RSC FEC, coded RAW mode
 } at86_config_t;
 
 QueueHandle_t init_uhf_radio(void);

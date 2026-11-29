@@ -26,7 +26,8 @@
 #define AT86_BBC_IRQ_TXFE (1u << 4)
 
 #define AT86_BBC_PC_FCSOK (1u << 5) // BBCn_PC bit 5: FCS of the last received frame is valid
-#define AT86_FCS_LEN 2              // PC.FCST = AT86RF215_FCS_16 in every config
+#define AT86_FCS_LEN 2 // Matters for IEEE mode but not RAW
+#define UHF_FCS_LEN (UHF_PHY_IS_RAW ? 0 : AT86_FCS_LEN)
 
 #define AT86_IRQ GPIO(GPIO_PORTA, 27) // temp
 #define AT86_IRQ_LINE 11
@@ -138,26 +139,31 @@ static radio_queue_item_t rx_item;
  * doesn't touch the radio state.
  */
 static void uhf_rx_classify(uhf_rx_t *out) {
-    uint8_t pc = 0;
-    if (at86rf215_reg_read_8(&at86_dev, &pc, REG_BBC0_PC) || !(pc & AT86_BBC_PC_FCSOK)) {
-        warning("Radio: dropping frame with bad FCS\n");
-        return;
-    }
+    size_t psdu_len;
+    if (UHF_PHY_IS_RAW) {
+        psdu_len = UHF_RX_FRAME_LEN;
+    } else {
+        uint8_t pc = 0;
+        if (at86rf215_reg_read_8(&at86_dev, &pc, REG_BBC0_PC) || !(pc & AT86_BBC_PC_FCSOK)) {
+            warning("Radio: dropping frame with bad FCS\n");
+            return;
+        }
 
-    uint8_t len_lo = 0;
-    uint8_t len_hi = 0;
-    if (at86rf215_reg_read_8(&at86_dev, &len_lo, REG_BBC0_RXFLL) || at86rf215_reg_read_8(&at86_dev, &len_hi, REG_BBC0_RXFLH)) {
-        warning("Radio: failed to read frame length\n");
-        return;
-    }
+        uint8_t len_lo = 0;
+        uint8_t len_hi = 0;
+        if (at86rf215_reg_read_8(&at86_dev, &len_lo, REG_BBC0_RXFLL) || at86rf215_reg_read_8(&at86_dev, &len_hi, REG_BBC0_RXFLH)) {
+            warning("Radio: failed to read frame length\n");
+            return;
+        }
 
-    size_t psdu_len = ((size_t)(len_hi & 0x07) << 8) | len_lo; // PSDU length includes the FCS
-    if (psdu_len <= AT86_FCS_LEN || psdu_len > AT86RF215_MAX_PDU) {
+        psdu_len = ((size_t)(len_hi & 0x07) << 8) | len_lo; // PSDU length includes the FCS
+    }
+    if (psdu_len <= UHF_FCS_LEN || psdu_len > AT86RF215_MAX_PDU) {
         warning("Radio: dropping frame with a %u byte PSDU\n", psdu_len);
         return;
     }
 
-    size_t sz = psdu_len - AT86_FCS_LEN;
+    size_t sz = psdu_len - UHF_FCS_LEN;
     if (at86rf215_rx_frame(&at86_dev, AT86RF215_RF09, at86_buffer, sz)) {
         warning("Radio: failed to read frame from radio\n");
         return;
@@ -412,7 +418,7 @@ int at86_check_health(struct at86rf215 *h, at86_health_t *health) {
  * SELN on every call.
  */
 static int at86_write_tx_buffer(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
-    static const uint8_t fcs_pad[AT86_FCS_LEN] = {0};
+    static const uint8_t fcs_pad[AT86_FCS_LEN] = {0}; // Not sent in RAW mode
     uint8_t cmd[2] = {(REG_BBC0_FBTXS >> 8) | 0x80, REG_BBC0_FBTXS & 0xFF};
     struct spi_xfer xfer = {.txbuf = cmd, .rxbuf = NULL, .size = sizeof(cmd)};
 
@@ -424,7 +430,7 @@ static int at86_write_tx_buffer(struct at86rf215 *h, const uint8_t *buf, size_t 
         xfer.size = sz;
         sent = spi_m_sync_transfer(&SPI_UHF, &xfer);
     }
-    if (sent == (int32_t)xfer.size) {
+    if (UHF_FCS_LEN > 0 && sent == (int32_t)xfer.size) {
         xfer.txbuf = (uint8_t *)fcs_pad; // Add padding for fcs, gets replaced by chip on send
         xfer.size = sizeof(fcs_pad);
         sent = spi_m_sync_transfer(&SPI_UHF, &xfer);
@@ -446,7 +452,7 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
         return -AT86RF215_INVAL_PARAM;
     }
 
-    if (sz + AT86_FCS_LEN > AT86RF215_MAX_PDU) {
+    if (sz + UHF_FCS_LEN > AT86RF215_MAX_PDU) {
         return -AT86RF215_INVAL_PARAM;
     }
 
@@ -467,7 +473,7 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
         return -AT86RF215_INVAL_CONF;
     }
 
-    size_t psdu_len = sz + AT86_FCS_LEN; // PSDU len includes FCS
+    size_t psdu_len = sz + UHF_FCS_LEN; // PSDU len includes FCS (none in RAW mode)
     ret = at86rf215_reg_write_8(h, psdu_len & 0xFF, REG_BBC0_TXFLL);
     if (ret) {
         return ret;
@@ -580,8 +586,9 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             break;
         case AT86_MR_FSK:
             bb_conf.pt = AT86RF215_BB_MRFSK;
+            // RAW mode: the chip adds no PHR, FCS or whitening. The FEC below still applies
             bb_conf.fcst = AT86RF215_FCS_16;
-            bb_conf.txafcs = 1;
+            bb_conf.txafcs = 0;
             bb_conf.fsk.mord = AT86RF215_2FSK;
             bb_conf.fsk.midx = AT86RF215_MIDX_1;
             bb_conf.fsk.midxs = AT86RF215_MIDXS_88;
@@ -595,8 +602,10 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.fsk.sfd32 = 0; // Two 16-bit SFDs, sfd0 (uncoded) and sfd1 (coded)
             bb_conf.fsk.sfdq = 1;
             bb_conf.fsk.sfd = 1;
-            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_IEEE;
-            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_IEEE;
+            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_RAW;
+            bb_conf.fsk.rawrbit = 0; // DATASHEET(verify): LSB first, as for IEEE mode. Must match the ground station
+            bb_conf.fsk.fskrrxf = UHF_RX_FRAME_LEN;
             bb_conf.fsk.sfd0 = 0x7209;
             bb_conf.fsk.sfd1 = 0x72F6;
             bb_conf.fsk.sfd_threshold = 8;
