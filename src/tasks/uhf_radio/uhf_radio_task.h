@@ -25,11 +25,9 @@
 #define UHF_FREQ_HZ 437765000UL
 #define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps. Not yet related to the real output power of the board
 #define UHF_PHY_CONFIG AT86_MR_FSK
-// AT86_MR_FSK runs in coded RAW mode: no PHR, no chip FCS, and a fixed receive length
 #define UHF_PHY_IS_RAW (UHF_PHY_CONFIG == AT86_MR_FSK)
-// TODO(temp): placeholder. RAW mode has no PHR, so every uplink frame must be exactly this many bytes, and the ground
-// station must pad to it. DATASHEET(verify): FSKRRXFL counts decoded octets, not coded bits (6.10.5.5 does not say)
-#define UHF_RX_FRAME_LEN 512
+// TODO(temp): placeholder. RAW mode has no PHR, so every uplink frame must be exactly this many bytes
+#define UHF_RX_FRAME_LEN 512 // bytes AFTER SFD
 
 #define UHF_STATE_TIMEOUT_MS 50 // How long uhf_chip_setup() waits for the radio to change state
 #define UHF_SETUP_RETRY_MS 5000 // How long to wait before retrying a failed uhf_chip_setup(). Less than the watchdog timeout
@@ -56,8 +54,6 @@
 #define UHF_TX_WINDOW_MS 10000     // Longest ESTABLISH_SEND keeps the turn before yielding, if CFDP never says it's done
 #define UHF_BEACON_PERIOD_MS 60000 // Time from the end of one beacon burst to the start of the next
 #define UHF_BEACON_BURST_MS 10000  // How long BEACON keeps re-sending the beacon frame
-// Longest a polled transmit waits for its frame to go out. DATASHEET(verify): assumes the MR-FSK config's RSC FEC is rate
-// 1/2, so a ~540 byte beacon frame at 50 ksym/s takes ~175 ms on air. Confirm the real airtime on hardware
 #define UHF_TX_TIMEOUT_MS 500
 _Static_assert(UHF_TX_WINDOW_MS < UHF_LINK_TIMEOUT_MS, "ESTABLISH_SEND receives nothing, so it must yield before the link times out");
 
@@ -335,7 +331,7 @@ typedef enum {
     AT86_O_QPSK_LEG = 0,              // Used for testing, 250 kb/s
     AT86_MR_O_QPSK_100CH_6_2_5KB = 1, // 6.25 KChip/s, 6.25 kb/s
     AT86_MR_O_QPSK_100CH_12_5KB = 2,  // 100 KChip/s, 12.5 kb/s
-    AT86_MR_FSK = 3                   // 2-GFSK, BT = 0.5, h = 0.5, 50 ksymbol/s (50 kb/s uncoded), RSC FEC, coded RAW mode
+    AT86_MR_FSK = 3                   // 2-GFSK, BT = 0.5, h = 0.5, 50 ksymbol/s (50 kb/s), uncoded RAW mode
 } at86_config_t;
 
 QueueHandle_t init_uhf_radio(void);

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "at86rf215.h"
+#include "at86rf215_helpers.h"
 #include "ccsds.h"
 #include "ccsds/radio_routing.h"
 #include "ccsds/uslp.h"
@@ -26,7 +27,7 @@
 #define AT86_BBC_IRQ_TXFE (1u << 4)
 
 #define AT86_BBC_PC_FCSOK (1u << 5) // BBCn_PC bit 5: FCS of the last received frame is valid
-#define AT86_FCS_LEN 2 // Matters for IEEE mode but not RAW
+#define AT86_FCS_LEN 2              // Matters for IEEE mode but not RAW
 #define UHF_FCS_LEN (UHF_PHY_IS_RAW ? 0 : AT86_FCS_LEN)
 
 #define AT86_IRQ GPIO(GPIO_PORTA, 27) // temp
@@ -359,7 +360,14 @@ bool uhf_tx_process() {
  * \return 0 on success or negative error code
  */
 int uhf_go_rx() {
-    int ret = at86rf215_set_cmd(&at86_dev, AT86RF215_CMD_RF_RX, AT86RF215_RF09);
+    // Turn off PA control pin
+    int ret = at86rf215_reg_write_8(&at86_dev, AT86_PADFE_RX, REG_RF09_PADFE);
+    if (ret) {
+        warning("Radio: failed to set FEMODE0 (%d)\n", ret);
+        return ret;
+    }
+
+    ret = at86rf215_set_cmd(&at86_dev, AT86RF215_CMD_RF_RX, AT86RF215_RF09);
     if (ret) {
         warning("Radio: failed to request RX (%d)\n", ret);
         return ret;
@@ -488,6 +496,12 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
         return ret;
     }
 
+    // Set PA pin high
+    ret = at86rf215_reg_write_8(h, AT86_PADFE_TX, REG_RF09_PADFE);
+    if (ret) {
+        return ret;
+    }
+
     // Data are in the buffer. Issue the TX cmd to send them
     return at86rf215_set_cmd(h, AT86RF215_CMD_RF_TX, radio);
 }
@@ -496,13 +510,10 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
  * PVDX-specific settings for PVDX
  */
 int at86_init_pvdx(struct at86rf215 *radio) {
-    // TODO(hardware): which front-end mode RF09 needs depends on how the board's PA/LNA switch is wired. The burn sequence's
-    // copy (at86_pvdx.c) uses FEMODE0, switches PADFE by hand between TX and RX, and clears AUXS.EXTLNABYP; this does none
-    // of that. Decide on hardware
     // TODO(hardware): xo_fs/xo_trim are untrimmed, so the carrier may be off frequency until they're measured
     radio->clko_os = AT86RF215_RF_CLKO_OFF;
     radio->clk_drv = AT86RF215_RF_DRVCLKO2;
-    radio->rf_femode_09 = AT86RF215_RF_FEMODE1;
+    radio->rf_femode_09 = AT86_FEMODE_RX; // Default mode is RX
     radio->rf_femode_24 = AT86RF215_RF_FEMODE0;
     radio->xo_fs = 0;
     radio->xo_trim = 0;
@@ -585,8 +596,10 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.qpsk.nsfd = AT86RF215_MROQPSK_NSFD_SFD1;
             break;
         case AT86_MR_FSK:
+            // Current config notes:
+            // For compatibility until Charlie fixes GS decoder for K = 4 viterbi,
+            // FEC is off. Data whitening is also off but we just do it in software.
             bb_conf.pt = AT86RF215_BB_MRFSK;
-            // RAW mode: the chip adds no PHR, FCS or whitening. The FEC below still applies
             bb_conf.fcst = AT86RF215_FCS_16;
             bb_conf.txafcs = 0;
             bb_conf.fsk.mord = AT86RF215_2FSK;
@@ -599,12 +612,12 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.fsk.fecs = AT86RF215_FSK_FEC_RSC;
             bb_conf.fsk.fecie = 0;
             bb_conf.fsk.rxo = AT86RF215_FSK_RXO_DISABLED;
-            bb_conf.fsk.sfd32 = 0; // Two 16-bit SFDs, sfd0 (uncoded) and sfd1 (coded)
+            bb_conf.fsk.sfd32 = 0;
             bb_conf.fsk.sfdq = 1;
-            bb_conf.fsk.sfd = 1;
+            bb_conf.fsk.sfd = 0; // Transmit with sfd0
             bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_RAW;
-            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_RAW;
-            bb_conf.fsk.rawrbit = 0; // DATASHEET(verify): LSB first, as for IEEE mode. Must match the ground station
+            bb_conf.fsk.csfd1 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.rawrbit = 1;
             bb_conf.fsk.fskrrxf = UHF_RX_FRAME_LEN;
             bb_conf.fsk.sfd0 = 0x7209;
             bb_conf.fsk.sfd1 = 0x72F6;
