@@ -65,9 +65,9 @@ status_t perovskite_load_sweep(uint8_t slot, perovskite_sweep_t *p_sweep);
 // record's size, not its CRC.
 status_t perovskite_sweep_mram_offset(uint8_t slot, uint32_t *p_offset);
 
-// Finds the slot of the newest sweep in MRAM (the highest sequence number), checking records as
-// perovskite_sweep_mram_offset() does. ERROR_READ_FAILED if no slot holds a sweep. Safe to call from any task
-status_t perovskite_newest_sweep_slot(uint8_t *p_slot);
+// Lists the slots holding a sweep in MRAM, oldest first (by sequence number), checking records as
+// perovskite_sweep_mram_offset() does. Returns how many were written to slots (0 if none). Safe to call from any task
+uint8_t perovskite_sweep_slots_oldest_first(uint8_t slots[PEROVSKITE_SLOT_COUNT]);
 
 // The state machine can stop this task mid-sweep. Suspending it blindly could leave a pixel biased, or leave it
 // holding the I2C bus shared with the fuel gauges, so it stops itself at a safe point (same handshake as the camera).
