@@ -163,10 +163,10 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n) {
                 }
                 break;
             case TAKE_PHOTO:
-                // STATE_STUDENT_CAPTURE_OVERRIDE takes the student picture at this time, whatever else is going on
-                pending.inputs.input_update_bitmask |= INPUT_UPDATE_BIT(STUDENT_CAPTURE_OVERRIDE_UPDATE);
-                pending.inputs.new_values.student_capture_override = true;
-                pending.inputs.new_values.student_capture_time = parsed->args.photo_timestamp;
+                // STATE_PICTURE_CAPTURE takes the student picture at this time, whatever else is going on
+                pending.inputs.input_update_bitmask |= INPUT_UPDATE_BIT(OVERRIDE_TAKE_PHOTO_UPDATE);
+                pending.inputs.new_values.override_take_photo = true;
+                pending.inputs.new_values.override_photo_time = parsed->args.photo_timestamp;
                 info("uplink: photo override at %lu once the pass ends\n", (unsigned long)parsed->args.photo_timestamp);
                 break;
             case TAKE_IV_CURVE:

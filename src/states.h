@@ -4,7 +4,7 @@
  * Describes the states, inputs, and transitions of the PVDX state machine.
  *
  * Created: October 9, 2026
- * Authors: Aanya K Agrawal
+ * Authors: Aanya K Agrawal, Thomas Ha
  */
 
 #ifndef STATES_H
@@ -21,19 +21,23 @@ typedef enum { // preliminary contents; still under discussion
     STATE_LOW_POWER_IDLE,
     STATE_IDLE,
     STATE_PEROVSKITE_CAPTURE,
-    STATE_STUDENT_PICTURE_CAPTURE,
-    STATE_STUDENT_CAPTURE_OVERRIDE, // TAKE_PHOTO uplinked: the student picture, whatever the inputs that usually gate it
-    STATE_UHF_PASS,
+    STATE_PICTURE_CAPTURE,
     STATE_SBAND_PASS,
-    STATE_FLASH_RECOVERY_CHECK,
-    STATE_FAKE_HEARTBEAT, // EXAMPLE ONLY: not a real PVDX state
+    STATE_UHF_PASS,
+    STATE_REFLASH,
+    // STATE_FAKE_HEARTBEAT, // EXAMPLE ONLY: not a real PVDX state; disabled, IDLE no longer goes here
     NUM_STATES
 } state_id_t;
 
+typedef enum {
+    AUTO,
+    FORCE_LOW,
+    FORCE_HIGH
+} power_override_t;
+
 typedef struct { // preliminary contents; still under discussion
-    // bool burn_wire_burned;
     bool in_sunlight;
-    bool detumbling;     // ?
+    // bool detumbling;     // ?
     float battery_level; // updated by fuel gauge task
     bool image_ready_to_display;
     bool display_active;
@@ -41,26 +45,28 @@ typedef struct { // preliminary contents; still under discussion
     bool adcs_pointing;     // ?
     bool adcs_sensor_fault; // ?
     bool perovskite_data_ready_for_downlink;
-    // TAKE_PHOTO uplinked (sent once the pass ends): take the student picture at student_capture_time. Cleared by the
-    // display task once the photo is taken
-    bool student_capture_override;
-    uint32_t student_capture_time; // Unix time to take it at, 0 for as soon as possible
     // Filled in by the task manager itself; never sent as an input update
     TickType_t current_tick;
     uint32_t current_utc; // Unix time, valid if utc_valid (see utc_get())
     bool utc_valid;
     TickType_t last_transition_tick; // when the current state was entered
-    TickType_t last_reflash_tick;
+    TickType_t last_reflash_tick;    // exception: set by reflash_on_enter through LAST_REFLASH_TICK_UPDATE
     // Set by the UHF task while the ground has a pass open, from the pass type on its SYN (PUSP_NOTIF_SBAND_PASS). At most
     // one is set. CFDP only runs in STATE_UHF_PASS and STATE_SBAND_PASS
-    bool sband_pass_pending;    // UHF + S-band pass: every CFDP PDU goes down on S-band
-    bool uhf_pass_pending;      // UHF-only pass
+    bool sband_pass_pending; // UHF + S-band pass: every CFDP PDU goes down on S-band
+    bool uhf_pass_pending;   // UHF-only pass
+    bool reflash_in_progress;
     bool safe_to_disable_radio; // any time this is set to true, the radio should assume it might be disabled
+    // TAKE_PHOTO uplinked (sent once the pass ends): take a picture at override_photo_time. Cleared by the display task
+    // once the photo is taken
+    bool override_take_photo;
+    uint32_t override_photo_time; // Unix time to take it at, 0 for as soon as possible
+    power_override_t power_state_override;
 } input_t;
 
 typedef enum { // preliminary contents; still under discussion
     SUNLIGHT_STATUS_UPDATE,
-    DETUMBLING_UPDATE,
+    // DETUMBLING_UPDATE,
     BATTERY_LEVEL_UPDATE,
     IMAGE_READY_DISPLAY_UPDATE,
     DISPLAY_ACTIVE_UPDATE,
@@ -68,10 +74,13 @@ typedef enum { // preliminary contents; still under discussion
     ADCS_POINTING_UPDATE,
     ADCS_SENSOR_FAULT_UPDATE,
     PEROVSKITE_READY_DOWNLINK_UPDATE,
-    SBAND_PASS_UPDATE,
-    UHF_PASS_UPDATE,
+    SBAND_PASS_PENDING_UPDATE,
+    UHF_PASS_PENDING_UPDATE,
+    REFLASH_PROGRESS_UPDATE,
+    LAST_REFLASH_TICK_UPDATE, // sent by reflash_on_enter
     SAFE_DISABLE_RADIO_UPDATE,
-    STUDENT_CAPTURE_OVERRIDE_UPDATE, // student_capture_override and student_capture_time
+    OVERRIDE_TAKE_PHOTO_UPDATE, // override_take_photo and override_photo_time
+    POWER_STATE_OVERRIDE_UPDATE,
     NUM_INPUT_UPDATE_OPTIONS
 } input_update_t;
 

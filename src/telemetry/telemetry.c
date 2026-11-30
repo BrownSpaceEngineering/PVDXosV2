@@ -321,14 +321,14 @@ _Static_assert(TEL_INPUT_COUNT <= 8 * sizeof(((tel_state_machine_data_t *)0)->in
 void telemetry_update_state_inputs(const input_t *inputs) {
     const bool bits[TEL_INPUT_COUNT] = {
         [TEL_INPUT_IN_SUNLIGHT] = inputs->in_sunlight,
-        [TEL_INPUT_DETUMBLING] = inputs->detumbling,
+        [TEL_INPUT_DETUMBLING] = false, // input_t no longer has detumbling; bit kept so the downlink layout is unchanged
         [TEL_INPUT_IMAGE_READY_TO_DISPLAY] = inputs->image_ready_to_display,
         [TEL_INPUT_DISPLAY_ACTIVE] = inputs->display_active,
         [TEL_INPUT_PHOTO_TAKEN_FOR_DOWNLINK] = inputs->photo_taken_for_downlink,
         [TEL_INPUT_ADCS_POINTING] = inputs->adcs_pointing,
         [TEL_INPUT_ADCS_SENSOR_FAULT] = inputs->adcs_sensor_fault,
         [TEL_INPUT_PEROVSKITE_READY_FOR_DOWNLINK] = inputs->perovskite_data_ready_for_downlink,
-        [TEL_INPUT_STUDENT_CAPTURE_OVERRIDE] = inputs->student_capture_override,
+        [TEL_INPUT_STUDENT_CAPTURE_OVERRIDE] = inputs->override_take_photo,
         [TEL_INPUT_UTC_VALID] = inputs->utc_valid,
         [TEL_INPUT_SBAND_PASS_PENDING] = inputs->sband_pass_pending,
         [TEL_INPUT_UHF_PASS_PENDING] = inputs->uhf_pass_pending,

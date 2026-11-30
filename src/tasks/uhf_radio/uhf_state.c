@@ -12,7 +12,7 @@
 
 // The state machine inputs this task owns (static: the task manager reads them after the command is sent)
 static input_update_data_t uhf_pass_inputs = {
-    .input_update_bitmask = INPUT_UPDATE_BIT(UHF_PASS_UPDATE) | INPUT_UPDATE_BIT(SBAND_PASS_UPDATE),
+    .input_update_bitmask = INPUT_UPDATE_BIT(UHF_PASS_PENDING_UPDATE) | INPUT_UPDATE_BIT(SBAND_PASS_PENDING_UPDATE),
 };
 
 // Only logged, and release builds compile logging out

@@ -21,8 +21,8 @@
 // after the command is sent
 static input_update_data_t display_inputs = {
     .input_update_bitmask = INPUT_UPDATE_BIT(PHOTO_READY_DOWNLINK_UPDATE) | INPUT_UPDATE_BIT(IMAGE_READY_DISPLAY_UPDATE) |
-        INPUT_UPDATE_BIT(STUDENT_CAPTURE_OVERRIDE_UPDATE),
-    .new_values = {.photo_taken_for_downlink = true, .image_ready_to_display = false, .student_capture_override = false},
+        INPUT_UPDATE_BIT(OVERRIDE_TAKE_PHOTO_UPDATE),
+    .new_values = {.photo_taken_for_downlink = true, .image_ready_to_display = false, .override_take_photo = false},
 };
 
 /* ---------- PHOTO SEQUENCE ----------
