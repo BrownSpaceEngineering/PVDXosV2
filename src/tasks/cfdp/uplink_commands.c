@@ -71,15 +71,19 @@ static void uplink_send_photo(int32_t photo_count) {
     uplink_queue_put(CFDP_FILE_IMAGE, 0, RADIO_STREAM_IMAGE);
 }
 
+// Sends every sweep in MRAM, oldest first, one CFDP transaction (put) each. The CFDP task runs them one after another;
+// the ground tells them apart by sequence number. Sweeps already delivered are sent again: nothing tracks delivery yet
 static void uplink_send_iv_curve(void) {
-    // TODO: only the newest sweep is sent. Older sweeps still in MRAM that were never sent need their sequence numbers
-    // tracked (see perovskite_send_telemetry())
-    uint8_t slot;
-    if (perovskite_newest_sweep_slot(&slot) != SUCCESS) {
+    uint8_t slots[PEROVSKITE_SLOT_COUNT];
+    const uint8_t count = perovskite_sweep_slots_oldest_first(slots);
+    if (count == 0) {
         info("uplink: no IV curve in MRAM to send\n");
         return;
     }
-    uplink_queue_put(CFDP_FILE_PEROVSKITE, slot, RADIO_STREAM_PEROVSKITE);
+    info("uplink: sending %u IV curves\n", count);
+    for (uint8_t i = 0; i < count; i++) {
+        uplink_queue_put(CFDP_FILE_PEROVSKITE, slots[i], RADIO_STREAM_PEROVSKITE);
+    }
 }
 
 _Static_assert(UPLINK_MRAM_KEPLER_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(float) * UPLINK_KEPLER_COEFFICIENTS <=

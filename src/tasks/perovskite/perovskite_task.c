@@ -31,7 +31,7 @@
 #define PEROVSKITE_CHECKIN_STEPS 16U                                        // Steps between watchdog check-ins (about 1.5 s)
 
 _Static_assert(MRAM_RECORD_OVERHEAD + sizeof(perovskite_sweep_t) <= PEROVSKITE_SLOT_SIZE, "a sweep must fit its slot");
-_Static_assert(PEROVSKITE_SLOT_SIZE * PEROVSKITE_SLOT_COUNT <= MRAM_PEROVSKITE_SIZE, "sweeps must fit their MRAM region");
+_Static_assert(PEROVSKITE_SLOT_SIZE *PEROVSKITE_SLOT_COUNT <= MRAM_PEROVSKITE_SIZE, "sweeps must fit their MRAM region");
 
 static volatile bool stop_requested = false;
 static StaticSemaphore_t stop_ack_storage;
@@ -72,8 +72,8 @@ QueueHandle_t init_perovskite(void) {
     if (stop_ack == NULL) {
         fatal("perovskite: Failed to create lifecycle acknowledgement semaphore!\n");
     }
-    QueueHandle_t queue = xQueueCreateStatic(PEROVSKITE_QUEUE_LENGTH, COMMAND_QUEUE_ITEM_SIZE, perovskite_mem.perovskite_command_queue_buffer,
-                                             &perovskite_mem.perovskite_task_queue);
+    QueueHandle_t queue = xQueueCreateStatic(PEROVSKITE_QUEUE_LENGTH, COMMAND_QUEUE_ITEM_SIZE,
+                                             perovskite_mem.perovskite_command_queue_buffer, &perovskite_mem.perovskite_task_queue);
     if (queue == NULL) {
         fatal("perovskite: Failed to create command queue!\n");
     }
@@ -169,13 +169,13 @@ status_t perovskite_sweep_mram_offset(uint8_t slot, uint32_t *p_offset) {
 #endif
 }
 
-status_t perovskite_newest_sweep_slot(uint8_t *p_slot) {
+uint8_t perovskite_sweep_slots_oldest_first(uint8_t slots[PEROVSKITE_SLOT_COUNT]) {
 #ifdef NO_MRAM
-    (void)p_slot;
-    return ERROR_READ_FAILED;
+    (void)slots;
+    return 0;
 #else
-    bool found = false;
-    uint32_t newest_sequence = 0;
+    uint32_t sequences[PEROVSKITE_SLOT_COUNT];
+    uint8_t count = 0;
     for (uint8_t slot = 0; slot < PEROVSKITE_SLOT_COUNT; slot++) {
         uint32_t offset;
         uint32_t sequence;
@@ -183,13 +183,17 @@ status_t perovskite_newest_sweep_slot(uint8_t *p_slot) {
             !mram_region_read(MRAM_REGION_PEROVSKITE, offset + offsetof(perovskite_sweep_t, sequence), &sequence, sizeof(sequence))) {
             continue;
         }
-        if (!found || sequence > newest_sequence) {
-            found = true;
-            newest_sequence = sequence;
-            *p_slot = slot;
+        // Insertion sort by sequence: at most PEROVSKITE_SLOT_COUNT entries
+        uint8_t i = count++;
+        while (i > 0 && sequences[i - 1] > sequence) {
+            sequences[i] = sequences[i - 1];
+            slots[i] = slots[i - 1];
+            i--;
         }
+        sequences[i] = sequence;
+        slots[i] = slot;
     }
-    return found ? SUCCESS : ERROR_READ_FAILED;
+    return count;
 #endif
 }
 

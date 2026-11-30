@@ -13,7 +13,9 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 
 ## Downlink
 - Send pictures: only the last image is kept; a count > 1 sends one.
-- Send IV curve: send *all* saved sweeps, not only the newest.
+- Send IV curve sends every sweep in MRAM (up to 8, oldest first, one CFDP transaction each), including ones already delivered: nothing tracks delivery. Free a slot once its FIN arrives, so only undelivered sweeps are sent.
+- `PEROVSKITE_LOG_ONLY` (`globals.h`) is still defined, so sweeps are never saved to MRAM and Send IV curve finds nothing. Remove it.
+- Perovskite capture has no interval: one sweep, then none until a downlink clears `perovskite_data_ready_for_downlink`. Capture every few hours instead.
 - `perovskite_data_ready_for_downlink` clears after any sweep is sent; clear only once all are.
 - If the ground gets a whole file but its FIN is lost (pass ended, S-band failed, or an uplink overrode the send), the ready input stays set until the ground requests the file again. Transactions don't continue across passes, so a late FIN isn't expected. Decide whether the ground needs a way to clear it without a re-send.
 - Duplicate send requests queue duplicate puts.
