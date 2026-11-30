@@ -190,10 +190,15 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n) {
                     info("uplink: reboot once the pass ends\n");
                 }
                 break;
+            case SET_PWR_MODE:
+                // The same power override as the PUSP power bits, from a different entry point. Those take effect when
+                // received; this one, like every kept command, once the pass ends (so a FORCE_HIGH's hour starts then)
+                pending.inputs.input_update_bitmask |= INPUT_UPDATE_BIT(POWER_STATE_OVERRIDE_UPDATE);
+                pending.inputs.new_values.power_state_override = (power_override_t)parsed->args.power_mode;
+                info("uplink: power override %u once the pass ends\n", parsed->args.power_mode);
+                break;
             case ENABLE_DISABLE_DEVICE:
                 // TODO: to be done through the device mock system
-            case SET_PWR_MODE:
-                // TODO: power mode will be set through PUSP
                 info("uplink: command type %u not implemented yet, ignored\n", parsed->type);
                 break;
             default:

@@ -37,7 +37,7 @@ typedef enum uplink_cmd_type {
     SET_UNIX_TIME,             // Unix time in seconds (u32). Direct
     SET_ADCS_OP_MODE,          // tel_adcs_opmode_t (u16); other values reject the uplink. TODO: the sheet doesn't give its handling
     ADCS_UPDATE_PARAMS,        // uplink_adcs_parameters_t. MRAM
-    SET_PWR_MODE,              // power mode (u16 enum). Direct. TODO: the power mode values aren't defined yet
+    SET_PWR_MODE,              // power_override_t (u16: 0 = AUTO, 1 = FORCE_LOW, 2 = FORCE_HIGH); other values reject the uplink. Direct
     UPLINK_CMD_COUNT,          // not a command
 } uplink_cmd_type_e;
 
@@ -90,7 +90,7 @@ typedef struct {
         uint32_t unix_time;
         uint16_t adcs_op_mode; // a tel_adcs_opmode_t
         uplink_adcs_parameters_t adcs_parameters;
-        uint16_t power_mode;
+        uint16_t power_mode; // a power_override_t
     } args;
 } uplink_parsed_cmd_t;
 

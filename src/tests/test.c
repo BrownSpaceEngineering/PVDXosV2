@@ -21,6 +21,7 @@
 #include "drivers/watchdog/watchdog_driver.h"
 #include "logging.h"
 #include "os_delay.h"
+#include "states.h"
 #include "telemetry/telemetry.h"
 #include "tests/test_pusp.h"
 
@@ -42,6 +43,7 @@ void test_telemetry_setters(void);
 void test_uplink_parse(void);
 void test_float(void);
 void test_pmb(void);
+void test_states_power(void);
 
 void tests_run(void) {
     #ifdef TEST_SPP
@@ -68,6 +70,9 @@ void tests_run(void) {
     #endif
     #ifdef TEST_PUSP
     test_pusp();
+    #endif
+    #ifdef TEST_STATES
+    test_states_power();
     #endif
     test_log("test results: %d/%d passed", tests_passed, tests_total);
 }
@@ -1248,6 +1253,14 @@ void test_uplink_parse(void) {
     opmode[sizeof(opmode) - 1] = TEL_ADCS_OPMODE_COUNT;
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, opmode, sizeof(opmode)), "unknown adcs opmode rejected\n");
 
+    // One set power mode command, FORCE_HIGH (2)
+    uint8_t pwr_mode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+                          0x01, 0x02, 0x03, 0x04, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02};
+    err = uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode));
+    PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_PWR_MODE && packet.cmds[0].args.power_mode == FORCE_HIGH, "power mode\n");
+    pwr_mode[sizeof(pwr_mode) - 1] = NUM_POWER_OVERRIDES;
+    PVDX_ASSERT_MSG(uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode)), "unknown power mode rejected\n");
+
     // One send IV curve command, whose one byte of data has no meaning
     uint8_t send_iv[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01,
                          0x01, 0x02, 0x03, 0x04, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00};
@@ -1357,6 +1370,35 @@ __attribute__((noinline)) static void float_vec_scale(float *v, int len, float k
     for (int i = 0; i < len; i++) {
         v[i] *= k;
     }
+}
+
+// The ground's power override against the battery level, through the real transition functions. FORCE_HIGH's expiry is
+// timed by the task manager, which doesn't run before the scheduler starts, so it isn't covered here
+void test_states_power(void) {
+    test_log("----- testing state machine power override -----\n");
+    init_states();
+    const transition_checker_t idle = mission_states[STATE_IDLE].fetch_next_state;
+    const transition_checker_t low_power = mission_states[STATE_LOW_POWER_IDLE].fetch_next_state;
+    // Battery levels either side of LOW_BATTERY_LEVEL and RECOVERED_BATTERY_LEVEL in states.c
+    const input_t low = {.battery_level = 0.0f};
+    const input_t full = {.battery_level = 1.0f};
+
+    input_t in = low;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE && low_power(&in) == STATE_LOW_POWER_IDLE, "AUTO: low battery -> low power\n");
+    in = full;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_IDLE && low_power(&in) == STATE_IDLE, "AUTO: full battery -> idle\n");
+
+    in = full;
+    in.power_state_override = FORCE_LOW;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE && low_power(&in) == STATE_LOW_POWER_IDLE, "FORCE_LOW: low power, battery full\n");
+
+    in = low;
+    in.power_state_override = FORCE_HIGH;
+    PVDX_ASSERT_MSG(low_power(&in) == STATE_IDLE && idle(&in) == STATE_IDLE, "FORCE_HIGH: out of low power, battery low\n");
+    in.uhf_pass_pending = true;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_UHF_PASS, "FORCE_HIGH: pass taken with the battery low\n");
+    in.power_state_override = AUTO;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE, "AUTO: no pass with the battery low\n");
 }
 
 void test_float(void) {

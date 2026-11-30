@@ -25,19 +25,28 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - Enable/disable device rejects states other than 0/1; confirm.
 - ADCS parameters: device rotation encoding (3 bytes for two matrices?), flag bit order (assumed MSB-first), B-dot override / dipole duration ("1(?) hour").
 - Enable/disable device: to be done through the device mock system. Ignored for now.
-- Set power mode: to be done as a PUSP bitmap, through the state machine (FORCE_LOW, FORCE_HIGH, AUTO). The uplink command is ignored for now.
+- Set power mode (u16: 0 = AUTO, 1 = FORCE_LOW, 2 = FORCE_HIGH) sets the same power override as the PUSP power bits, but only once the pass ends, so a FORCE_HIGH sent this way can't get the pass it's sent in. Confirm the values with the sheet.
 - Take IV curve sets the sweep's sampling resolution (steps per pixel, 2-64). Kept in RAM only, so it goes back to 64 on reboot; decide whether to save it to MRAM.
 - Error handling in all tasks; the ground isn't told when a command fails.
 - Real callsign: `UPLINK_CALLSIGN` and `spp_wrap()`.
 
 ## Passes and the state machine
 - A lost pass input update (task manager queue full) is only logged: a lost "pass ended" leaves the satellite in a pass state until the next pass. Retry it.
-- The reflash state must clear `uhf_pass_pending` / `sband_pass_pending` (or end the pass first) if it suspends the UHF task.
-- CFDP doesn't run in LOW_POWER_IDLE, so there's no CFDP at low battery. Decide whether a UHF pass may start from LOW_POWER_IDLE.
-- A pass that starts during a perovskite sweep or student picture waits until that finishes.
+- `STATE_REFLASH` (from main) never leaves once its input update is applied: nothing clears `reflash_in_progress`, and the state does no reflash work yet. If it ever suspends the UHF task, it must also clear `uhf_pass_pending` / `sband_pass_pending` (or end the pass first).
+- `RECOVERED_BATTERY_LEVEL` equals `LOW_BATTERY_LEVEL` (0.1), so there's no hysteresis between IDLE and LOW_POWER_IDLE.
+- Only IDLE checks the battery: the pass, perovskite and picture states have no low-power exit (main dropped them), so a FORCE_LOW sent during a pass takes effect once it ends.
+- With AUTO, no pass starts from LOW_POWER_IDLE (CFDP doesn't run there). The ground sends FORCE_HIGH to get one.
+- `STATE_PICTURE_CAPTURE` triggers on `!photo_taken_for_downlink && in_sunlight` (main); radio-task used `image_ready_to_display && !photo_taken_for_downlink && !in_sunlight`. Confirm which is intended.
+- A pass that starts during a picture waits until it finishes. Perovskite capture now leaves for a pass, stopping mid-sweep through `perovskite_prepare_suspend()`; it must reach a safe point within 3 s or the task manager `fatal()`s. Check on hardware. (The "perov task needs to implement on_suspend" TODO in `perovskite_capture_next_state()` is stale.)
 - CFDP's safe-suspend timeout is 3 s, but an STXG2 mode change can take up to 4 s; a misbehaving S-band radio while leaving a pass would `fatal()`.
 - A restart SYN of the same pass type still gets a SYN_ACK and stays in the same pass (not ignored outright, since the ground would retry forever).
-- The student capture states (`STATE_STUDENT_PICTURE_CAPTURE`, `STATE_STUDENT_CAPTURE_OVERRIDE`) have no timeout: if the display update or camera request fails, no photo is ever reported, so the satellite stays there and no pass state can start. Add one, like `PEROVSKITE_CAPTURE_TIMEOUT_MS`. The low-battery exit of `STATE_STUDENT_PICTURE_CAPTURE` is also commented out.
+- `STATE_PICTURE_CAPTURE` has no timeout: if the display update or camera request fails, no photo is ever reported, so the satellite stays there and no pass state can start. Add one, like `PEROVSKITE_CAPTURE_TIMEOUT_MS`.
+
+## Power override
+- Persistence: FORCE_LOW / AUTO aren't saved, so every reset (and every FORCE_HIGH expiry) goes back to AUTO. Save them to MRAM when they change and load them at boot (TODO in `set_power_override()`, `state_machine.c`).
+- Telemetry: the power override isn't downlinked, so the ground can't confirm it took effect. Needs a 2-bit field and a telemetry sheet change (TODO in `telemetry_update_state_inputs()`).
+- FORCE_HIGH lasts `POWER_FORCE_HIGH_DURATION_S` (1 hour, `states.h`) from the last directive carrying it. Tune once pass lengths are known.
+- FORCE_HIGH acts as if the battery were fine, so IDLE may also start a perovskite sweep or picture while it lasts, not only a pass.
 
 ## S-band
 - RF settings are placeholders (TODO(temp) in `radio_routing.c`): 2450 MHz, 5 Msps, MODCOD 1, 27 dBm. The flatsat needs 14-20 dBm, which the driver rejects.
@@ -47,6 +56,7 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 
 ## Ground station
 - PUSP: `PUSP_NOTIF_SBAND_PASS` (bit 2) on the SYN picks a UHF + S-band pass; on that pass the ground must keep the UHF turn and receive every CFDP PDU on S-band.
+- PUSP: power override in bits 3-4 of every directive: `00` no change, `01` FORCE_LOW, `10` AUTO, `11` FORCE_HIGH. Leave them `00` unless changing the mode. To get a pass at low battery, send FORCE_HIGH on the SYN (or an NTF before it).
 - Perovskite sweeps have a new `step_count` field (and `reserved`) before `current`; update the decoder. Sweeps saved before the change are rejected.
 - On a UHF-only pass, images and perovskite sweeps come down on UHF (VCs 0 and 1).
 
@@ -57,4 +67,5 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 ## Testing
 - No end-to-end CFDP test against the ground station; MRAM send path untested on hardware.
 - The new PUSP/pass tests haven't been run on the board (`make test` builds; results come over RTT).
-- No tests for the pass state-machine inputs (`uhf_set_pass()` skips the update before the scheduler starts), the deferred uplink commands, or the student capture override.
+- No tests for the pass state-machine inputs (`uhf_set_pass()` skips the update before the scheduler starts), the deferred uplink commands, or the photo override.
+- Power override: the PUSP decoding, `SET_PWR_MODE` parsing and the IDLE / LOW_POWER_IDLE transitions are tested (`TESTS="pusp uplink states"`), but not run on the board yet. FORCE_HIGH expiry and the update reaching the task manager are untested (the task manager doesn't run before the scheduler); check on hardware with a shortened `POWER_FORCE_HIGH_DURATION_S`.
