@@ -181,6 +181,31 @@ static void test_pusp_tx_toggle(void) {
                     "toggle: SYN with enable flag answered\n");
 }
 
+// The power field (bits 3-4) on any directive: 0 changes nothing, so ordinary directives don't reset an override. The
+// update it sends to the state machine is skipped before the scheduler starts, so only the decoding is checked here
+static void test_pusp_power(void) {
+    power_override_t mode = NUM_POWER_OVERRIDES;
+    PVDX_ASSERT_MSG(!pusp_notif_power_override(0, &mode) && mode == NUM_POWER_OVERRIDES, "power: 00 is no change\n");
+    PVDX_ASSERT_MSG(!pusp_notif_power_override(PUSP_NOTIF_SBAND_PASS | PUSP_NOTIF_ENABLE_TX, &mode), "power: other flags aren't power\n");
+    PVDX_ASSERT_MSG(pusp_notif_power_override(PUSP_NOTIF_POWER_FORCE_LOW, &mode) && mode == FORCE_LOW, "power: 01 is FORCE_LOW\n");
+    PVDX_ASSERT_MSG(pusp_notif_power_override(PUSP_NOTIF_POWER_AUTO, &mode) && mode == AUTO, "power: 10 is AUTO\n");
+    PVDX_ASSERT_MSG(pusp_notif_power_override(PUSP_NOTIF_POWER_FORCE_HIGH, &mode) && mode == FORCE_HIGH, "power: 11 is FORCE_HIGH\n");
+    PVDX_ASSERT_MSG(pusp_notif_power_override(PUSP_NOTIF_POWER_FORCE_HIGH | PUSP_NOTIF_SBAND_PASS, &mode) && mode == FORCE_HIGH,
+                    "power: decoded alongside other flags\n");
+
+    // Power bits leave transmit alone, and the transmit flags still work when power bits come with them
+    PVDX_ASSERT_MSG(!dispatch_pusp_immediate_cmd(PUSP_NOTIF_POWER_FORCE_HIGH) && uhf_tx_is_enabled(), "power: transmit untouched\n");
+    PVDX_ASSERT_MSG(dispatch_pusp_immediate_cmd(PUSP_NOTIF_POWER_FORCE_LOW | PUSP_NOTIF_DISABLE_TX) && !uhf_tx_is_enabled(),
+                    "power: disable still applied with power bits\n");
+    PVDX_ASSERT_MSG(dispatch_pusp_immediate_cmd(PUSP_NOTIF_POWER_AUTO | PUSP_NOTIF_ENABLE_TX) && uhf_tx_is_enabled(),
+                    "power: enable still applied with power bits\n");
+
+    // A SYN carrying FORCE_HIGH still opens the link: that's how the ground gets a pass with the battery low
+    uhf_ctx_t ctx = pusp_ctx(LISTEN);
+    PVDX_ASSERT_MSG(pusp_step(&ctx, pusp_rx_notifs(SYN, PUSP_NOTIF_POWER_FORCE_HIGH)) == SYN_RECV && pusp_sent(SYN_ACK),
+                    "power: SYN with FORCE_HIGH answered\n");
+}
+
 // Every CFDP stream on radio, and the UHF task's own streams on UHF
 static bool routed_to(radio_id_t radio) {
     return radio_route_radio(RADIO_STREAM_PEROVSKITE) == radio && radio_route_radio(RADIO_STREAM_IMAGE) == radio &&
@@ -242,6 +267,7 @@ void test_pusp(void) {
     test_pusp_inactivity();
     test_pusp_tx_toggle();
     test_pusp_pass_type();
+    test_pusp_power();
 }
 
 #endif // UNITTEST && TEST_PUSP

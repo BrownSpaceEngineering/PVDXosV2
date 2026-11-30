@@ -55,15 +55,33 @@ static bool photo_override_due(const input_t *const input) {
     return !input->utc_valid || input->override_photo_time == 0 || (int32_t)(input->current_utc - input->override_photo_time) >= 0;
 }
 
+// Whether to go to low power: the battery is low, unless the ground's power override says otherwise
+static bool power_low(const input_t *const input) {
+    if (input->power_state_override == FORCE_LOW)
+        return true;
+    if (input->power_state_override == FORCE_HIGH)
+        return false;
+    return input->battery_level < LOW_BATTERY_LEVEL;
+}
+
+// Whether to leave low power: the battery has recovered, unless the ground's power override says otherwise
+static bool power_recovered(const input_t *const input) {
+    if (input->power_state_override == FORCE_LOW)
+        return false;
+    if (input->power_state_override == FORCE_HIGH)
+        return true;
+    return input->battery_level > RECOVERED_BATTERY_LEVEL;
+}
+
 static state_id_t low_power_idle_next_state(const input_t *const input) {
-    if (input->battery_level > RECOVERED_BATTERY_LEVEL)
+    if (power_recovered(input))
         return STATE_IDLE;
     return STATE_LOW_POWER_IDLE;
 }
 
 static state_id_t idle_next_state(const input_t *const input) {
     /** TODO: Determine priority of transitions */
-    if (input->battery_level < LOW_BATTERY_LEVEL)
+    if (power_low(input))
         return STATE_LOW_POWER_IDLE;
     if (input->uhf_pass_pending)
         return STATE_UHF_PASS;

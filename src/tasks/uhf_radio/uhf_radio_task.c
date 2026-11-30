@@ -15,6 +15,7 @@
 #include "pusp.h"
 #include "regs.h"
 #include "spp.h"
+#include "state_machine.h"
 #include "task_list.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
@@ -263,9 +264,50 @@ static void uhf_rx_classify(uhf_rx_t *out) {
     }
 }
 
+bool pusp_notif_power_override(uint8_t notifs, power_override_t *mode) {
+    switch (notifs & PUSP_NOTIF_POWER_MASK) {
+        case PUSP_NOTIF_POWER_FORCE_LOW:
+            *mode = FORCE_LOW;
+            return true;
+        case PUSP_NOTIF_POWER_AUTO:
+            *mode = AUTO;
+            return true;
+        case PUSP_NOTIF_POWER_FORCE_HIGH:
+            *mode = FORCE_HIGH;
+            return true;
+        default: // PUSP_NOTIF_POWER_NO_CHANGE
+            return false;
+    }
+}
+
+// The state machine input this task sends for the power bits (static: the task manager reads it after the command is
+// sent). Sent again for every directive carrying a FORCE_HIGH, since each one restarts its timer
+static input_update_data_t uhf_power_inputs = {
+    .input_update_bitmask = INPUT_UPDATE_BIT(POWER_STATE_OVERRIDE_UPDATE),
+};
+
+static void uhf_report_power_override(power_override_t mode) {
+    uhf_power_inputs.new_values.power_state_override = mode;
+    // The PUSP tests run before the scheduler (and the task manager) is running
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
+        return;
+    }
+    command_t cmd = get_state_input_update_command(&uhf_power_inputs);
+    const status_t status = enqueue_command(&cmd);
+    if (status != SUCCESS) {
+        warning("Radio: failed to send the power override to the state machine (status %d)\n", status);
+    }
+}
+
 bool dispatch_pusp_immediate_cmd(uint8_t notifs) {
     if (notifs & ~PUSP_NOTIF_KNOWN) {
         warning("Radio: ignoring unknown PUSP notification bits 0x%x\n", notifs & ~PUSP_NOTIF_KNOWN);
+    }
+
+    // Before the transmit flags, which return early when they don't change anything
+    power_override_t power_mode;
+    if (pusp_notif_power_override(notifs, &power_mode)) {
+        uhf_report_power_override(power_mode);
     }
 
     const bool disable = (notifs & PUSP_NOTIF_DISABLE_TX) != 0;

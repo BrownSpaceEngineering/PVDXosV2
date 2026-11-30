@@ -29,11 +29,20 @@ typedef enum { // preliminary contents; still under discussion
     NUM_STATES
 } state_id_t;
 
+// The ground's power override, set by the PUSP power bits (PUSP_NOTIF_POWER_*) or the SET_PWR_MODE uplink command, whose
+// u16 takes these values. AUTO goes to low power on the battery level alone; FORCE_LOW stays in low power whatever the
+// battery; FORCE_HIGH acts as if the battery were fine, so that a pass can be attempted with it low. Not saved: a reset
+// goes back to AUTO
 typedef enum {
-    AUTO,
-    FORCE_LOW,
-    FORCE_HIGH
+    AUTO = 0, // also what inputs start as
+    FORCE_LOW = 1,
+    FORCE_HIGH = 2,
+    NUM_POWER_OVERRIDES, // not an override
 } power_override_t;
+
+// How long a FORCE_HIGH lasts, from the last time the ground sent it, before the task manager goes back to AUTO. In
+// seconds rather than ms so that pdMS_TO_TICKS can't overflow if it's raised
+#define POWER_FORCE_HIGH_DURATION_S (60u * 60u) // 1 hour
 
 typedef struct { // preliminary contents; still under discussion
     bool in_sunlight;
@@ -61,6 +70,7 @@ typedef struct { // preliminary contents; still under discussion
     // once the photo is taken
     bool override_take_photo;
     uint32_t override_photo_time; // Unix time to take it at, 0 for as soon as possible
+    // Exception: the task manager turns FORCE_HIGH back into AUTO itself after POWER_FORCE_HIGH_DURATION_S
     power_override_t power_state_override;
 } input_t;
 

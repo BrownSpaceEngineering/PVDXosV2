@@ -184,6 +184,9 @@ static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
             break;
         case SET_PWR_MODE:
             cmd->args.power_mode = get_uint16(&data);
+            if (cmd->args.power_mode >= NUM_POWER_OVERRIDES) {
+                return true;
+            }
             break;
         default:
             return true;

@@ -318,6 +318,8 @@ void telemetry_update_state(uint8_t state, uint32_t transition_time) {
 
 _Static_assert(TEL_INPUT_COUNT <= 8 * sizeof(((tel_state_machine_data_t *)0)->input_variables), "inputs must fit in input_variables");
 
+// TODO: downlink inputs->power_state_override (AUTO / FORCE_LOW / FORCE_HIGH, 2 bits) so the ground can confirm a PUSP or
+// SET_PWR_MODE override took effect. It isn't a bool, so it doesn't fit tel_input_bit_t as is; needs a telemetry sheet change
 void telemetry_update_state_inputs(const input_t *inputs) {
     const bool bits[TEL_INPUT_COUNT] = {
         [TEL_INPUT_IN_SUNLIGHT] = inputs->in_sunlight,

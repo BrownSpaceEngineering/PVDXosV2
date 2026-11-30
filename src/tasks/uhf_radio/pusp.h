@@ -24,7 +24,7 @@ typedef struct pusp_packet {
 } pusp_packet_t;
 
 // PUSP notification flags, in pusp_packet_t.notifs. Every directive from the ground carries them and the satellite acts
-// on the transmit flags whatever the directive (see dispatch_pusp_immediate_cmd()). The satellite always sends 0
+// on the transmit and power flags whatever the directive (see dispatch_pusp_immediate_cmd()). The satellite always sends 0
 #define PUSP_NOTIF_DISABLE_TX (1u << 0) // Stop transmitting: the satellite only listens until PUSP_NOTIF_ENABLE_TX
 #define PUSP_NOTIF_ENABLE_TX (1u << 1)  // Transmitting allowed again. Setting both bits at once is ignored
 // Pass type, only read from a SYN: set for a UHF + S-band pass, clear for a UHF-only pass. On an S-band pass every CFDP
@@ -32,7 +32,18 @@ typedef struct pusp_packet {
 // mid-pass with the same type restarts the link in the same pass; one with the other type ends the pass and starts a new
 // one (see uhf_link_check()). Ignored on every other directive
 #define PUSP_NOTIF_SBAND_PASS (1u << 2)
-#define PUSP_NOTIF_KNOWN (PUSP_NOTIF_DISABLE_TX | PUSP_NOTIF_ENABLE_TX | PUSP_NOTIF_SBAND_PASS) // Bits 3-7 are unused
+// Power override, a 2-bit field (bits 3-4) read from every directive: any value but NO_CHANGE sets the state machine's
+// power override (power_override_t in states.h). FORCE_HIGH lasts POWER_FORCE_HIGH_DURATION_S from the last directive
+// carrying it, then goes back to AUTO; FORCE_LOW and AUTO last until changed. None survives a reset (AUTO at boot).
+// NO_CHANGE is 0 so that the directives that don't mean to change it, i.e. nearly all of them, leave it alone
+#define PUSP_NOTIF_POWER_SHIFT 3
+#define PUSP_NOTIF_POWER_MASK (3u << PUSP_NOTIF_POWER_SHIFT)
+#define PUSP_NOTIF_POWER_NO_CHANGE (0u << PUSP_NOTIF_POWER_SHIFT)
+#define PUSP_NOTIF_POWER_FORCE_LOW (1u << PUSP_NOTIF_POWER_SHIFT)
+#define PUSP_NOTIF_POWER_AUTO (2u << PUSP_NOTIF_POWER_SHIFT)
+#define PUSP_NOTIF_POWER_FORCE_HIGH (3u << PUSP_NOTIF_POWER_SHIFT)
+#define PUSP_NOTIF_KNOWN                                                                                                                   \
+    (PUSP_NOTIF_DISABLE_TX | PUSP_NOTIF_ENABLE_TX | PUSP_NOTIF_SBAND_PASS | PUSP_NOTIF_POWER_MASK) // Bits 5-7 are unused
 
 _Static_assert(sizeof(pusp_packet_t) == 2, "the PUSP payload is two bytes");
 #endif // PUSP_H

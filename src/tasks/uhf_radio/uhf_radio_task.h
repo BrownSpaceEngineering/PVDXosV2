@@ -10,6 +10,7 @@
 #include "globals.h"
 #include "pusp.h"
 #include "queue.h"
+#include "states.h"
 
 #define UHF_RADIO_TASK_STACK_SIZE 1024 // Size of the stack in words (multiply by 4 to get bytes)
 #define RADIO_PAYLOAD_MAX_SIZE 512     // Largest SPP user data field (e.g. one CFDP PDU) the radio task sends or receives
@@ -148,11 +149,19 @@ bool uhf_rx_is_pusp(const uhf_rx_t *rx, pusp_directive_t dir);
 /**
  * Acts on the PUSP_NOTIF_* flags of a directive from the ground: PUSP_NOTIF_DISABLE_TX / PUSP_NOTIF_ENABLE_TX turn
  * transmitting off and on. Both at once is ignored (logged), as are unknown bits. Transmit starts enabled at boot, so a
- * reset re-enables it (uhf_radio_task.c)
+ * reset re-enables it. A PUSP_NOTIF_POWER_* value other than NO_CHANGE is sent to the state machine as the power
+ * override, whatever the transmit flags (uhf_radio_task.c)
  *
  * \return true if this changed whether transmit is enabled
  */
 bool dispatch_pusp_immediate_cmd(uint8_t notifs);
+
+/**
+ * Decodes the PUSP_NOTIF_POWER_* field of notifs (uhf_radio_task.c)
+ *
+ * \return true and the override in *mode, or false for PUSP_NOTIF_POWER_NO_CHANGE (*mode untouched)
+ */
+bool pusp_notif_power_override(uint8_t notifs, power_override_t *mode);
 
 /**
  * Turns transmit on or off from another task, as PUSP_NOTIF_ENABLE_TX / PUSP_NOTIF_DISABLE_TX would: the backup path
