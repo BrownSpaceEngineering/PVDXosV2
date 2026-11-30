@@ -17,4 +17,13 @@
 
 #define UHF_SPI_BUF_SIZE (AT86RF215_MAX_PDU + 2)
 
+// FEMODE1 sets external PA + LNA pins high, but we run the LNA control
+// to ground. FEMODE0 sets both low, so we set FEMODE0 on RX to avoid
+// static buildup during receive (which is most of satellite lifetime)
+// kthxbai - alex
+#define AT86_FEMODE_RX AT86RF215_RF_FEMODE0
+#define AT86_FEMODE_TX AT86RF215_RF_FEMODE1
+#define AT86_PADFE_RX  (AT86_FEMODE_RX << 6) // RF09_PADFE register values
+#define AT86_PADFE_TX  (AT86_FEMODE_TX << 6)
+
 #endif // AT86RF215_HELPERS_H
