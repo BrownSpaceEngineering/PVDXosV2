@@ -24,7 +24,7 @@
 // TODO(temp): placeholder RF settings, copied from the burn sequence except for the PHY (the burn sequence uses its own
 // link config, which the radio task doesn't have). All three must match the ground station and be confirmed on hardware
 #define UHF_FREQ_HZ 437765000UL
-#define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps. Not yet related to the real output power of the board
+#define UHF_TX_POWER 0
 #define UHF_PHY_CONFIG AT86_MR_FSK
 #define UHF_PHY_IS_RAW (UHF_PHY_CONFIG == AT86_MR_FSK)
 // TODO(temp): placeholder. RAW mode has no PHR, so every uplink frame must be exactly this many bytes
