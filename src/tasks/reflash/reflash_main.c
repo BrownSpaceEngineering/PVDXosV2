@@ -1,22 +1,22 @@
-/** Run one bootloader integrity scan each time the state machine enables us. */
+/** Command-driven bootloader integrity scan and repair task. */
 #include "logging.h"
 #include "reflash_task.h"
 #include "task_list.h"
 
+reflash_task_memory_t reflash_mem;
+
 void main_reflash_task(void *pvParameters) {
     (void)pvParameters;
+    info("reflash: Task started\n");
+
     pvdx_task_t *const current_task = get_current_task();
-    const TickType_t watchdog_wait = pdMS_TO_TICKS(current_task->watchdog_timeout_ms / 2);
+    const TickType_t queue_block_time_ticks = get_command_queue_block_time_ticks(current_task);
+    command_t command;
 
     while (true) {
-        // prepare_resume supplies one activation. Waiting here prevents another
-        // scan while completion is being processed, without self-suspend races.
-        if (ulTaskNotifyTake(pdTRUE, watchdog_wait) != 0) {
-            const status_t status = reflash_bootloaders();
-            if (status != SUCCESS) {
-                warning("reflash: Scan finished with repair errors (status %d)\n", status);
-            }
-            reflash_report_completion();
+        // Process one command at a time so watchdog check-ins are not starved.
+        if (xQueueReceive(current_task->command_queue, &command, queue_block_time_ticks) == pdPASS) {
+            exec_command_reflash(&command);
         }
         reflash_checkin();
     }

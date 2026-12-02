@@ -214,7 +214,7 @@ pvdx_task_t reflash_task = {.name = "Reflash",
                             .enabled = false,
                             .handle = NULL,
                             .command_queue = NULL,
-                            .init = NULL,
+                            .init = init_reflash,
                             .function = main_reflash_task,
                             .stack_size = REFLASH_TASK_STACK_SIZE,
                             .stack_buffer = reflash_mem.reflash_task_stack,
@@ -224,8 +224,7 @@ pvdx_task_t reflash_task = {.name = "Reflash",
                             .watchdog_timeout_ms = 10000,
                             .last_checkin_time_ticks = 0xDEADBEEF,
                             .has_registered = false,
-                            .task_type = ACTUATOR,
-                            .prepare_resume = reflash_prepare_resume}; // enabled only for state-machine-requested scans
+                            .task_type = ACTUATOR}; // enabled only for state-machine-requested scans
 
 // and define their constant pointers
 pvdx_task_t *const p_watchdog_task = &watchdog_task;

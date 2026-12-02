@@ -10,8 +10,6 @@
 #include "task_list.h"
 #include "watchdog_task.h"
 
-reflash_task_memory_t reflash_mem;
-
 // Static lifetime: the task manager reads this after the command is queued.
 static input_update_data_t reflash_inputs = {
     .input_update_bitmask = INPUT_UPDATE_BIT(REFLASH_PROGRESS_UPDATE),
@@ -81,10 +79,35 @@ status_t reflash_bootloaders(void) {
 }
 #endif // NO_MRAM
 
-// The task manager calls this before every enable/resume. One notification
-// releases one scan, even if the previous completion has not returned yet.
-void reflash_prepare_resume(void) {
-    xTaskNotifyGive(p_reflash_task->handle);
+command_t get_reflash_check_command(void) {
+    return (command_t){
+        .target = p_reflash_task,
+        .operation = OPERATION_REFLASH_CHECK,
+        .data_type = CMD_DATA_NONE,
+        .result = NO_STATUS_RETURN,
+    };
+}
+
+void exec_command_reflash(command_t *const command) {
+    if (command->target != p_reflash_task || command->data_type != CMD_DATA_NONE || command->operation != OPERATION_REFLASH_CHECK) {
+        fatal("reflash: Invalid scan command\n");
+        return;
+    }
+
+    command->result = reflash_bootloaders();
+    if (command->result != SUCCESS) {
+        warning("reflash: Scan finished with repair errors (status %d)\n", command->result);
+    }
+    reflash_report_completion();
+}
+
+QueueHandle_t init_reflash(void) {
+    QueueHandle_t queue = xQueueCreateStatic(COMMAND_QUEUE_MAX_COMMANDS, COMMAND_QUEUE_ITEM_SIZE, reflash_mem.command_queue_buffer,
+                                             &reflash_mem.command_queue);
+    if (queue == NULL) {
+        fatal("reflash: Failed to create command queue\n");
+    }
+    return queue;
 }
 
 void reflash_report_completion(void) {
