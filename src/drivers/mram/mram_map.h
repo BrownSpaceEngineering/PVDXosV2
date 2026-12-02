@@ -79,4 +79,11 @@ bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, 
 bool mram_record_save(mram_region_t region, uint32_t offset, const void *payload, uint32_t size);
 bool mram_record_load(mram_region_t region, uint32_t offset, void *payload, uint32_t size);
 
+/*
+ * Finds the payload of a record saved with mram_record_save(), for a record too big to load into RAM at once: its
+ * bytes can be read in pieces with mram_region_read() from *p_payload_offset within `region`. Returns false if the
+ * record's header doesn't hold `size`. Only the header on the chip mram_region_read() reads is checked, not the CRC.
+ */
+bool mram_record_payload_offset(mram_region_t region, uint32_t offset, uint32_t size, uint32_t *p_payload_offset);
+
 #endif // MRAM_MAP_H

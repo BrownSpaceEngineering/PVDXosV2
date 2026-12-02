@@ -11,9 +11,11 @@
 #include "display_task.h"
 
 #include "camera_task.h"
+#include "cfdp/uplink_commands.h"
 #include "cmd_dispatcher.h"
 #include "display_driver.h"
 #include "state_machine.h"
+#include "telemetry/telemetry.h"
 
 // The state machine inputs the display task owns
 static input_update_data_t display_inputs = {
@@ -67,7 +69,7 @@ status_t display_image(const color_t *const p_buffer) {
     debug("display: Displaying new image\n");
 
     display_set_buffer(p_buffer);
-    ret_err_status(display_update(), "display: Update failed");
+    ret_err_status(display_update(), "display: Update failed\n");
 
     return SUCCESS;
 }
@@ -88,7 +90,7 @@ static status_t display_stored_image(void) {
         info("display: No stored image in MRAM, showing the built-in one\n");
         display_set_buffer(IMAGE_BUFFER_PVDX);
     }
-    ret_err_status(display_update(), "display: Update failed");
+    ret_err_status(display_update(), "display: Update failed\n");
     return SUCCESS;
 }
 
@@ -103,7 +105,7 @@ status_t clear_image(void) {
     debug("display: Clearing currently displayed image\n");
 
     display_clear_buffer();
-    ret_err_status(display_update(), "display: Update failed");
+    ret_err_status(display_update(), "display: Update failed\n");
 
     return SUCCESS;
 }
@@ -164,7 +166,7 @@ command_t get_display_stored_image_command(void) {
     return (command_t){
         .target = p_display_task,
         .operation = OPERATION_DISPLAY_STORED_IMAGE,
-        .data = {0},
+        .data = {{0}},
         .data_type = CMD_DATA_NONE,
         .result = PROCESSING,
     };
@@ -181,7 +183,7 @@ command_t get_display_init_command(void) {
     return (command_t){
         .target = p_display_task,
         .operation = OPERATION_DISPLAY_INIT,
-        .data = {0},
+        .data = {{0}},
         .data_type = CMD_DATA_NONE,
         .result = PROCESSING,
     };
@@ -194,7 +196,7 @@ command_t get_display_off_command(void) {
     return (command_t){
         .target = p_display_task,
         .operation = OPERATION_POWER_OFF,
-        .data = {0},
+        .data = {{0}},
         .data_type = CMD_DATA_NONE,
         .result = PROCESSING,
     };
@@ -223,12 +225,21 @@ void exec_command_display(command_t *const p_cmd) {
             break;
         case OPERATION_DISPLAY_INIT:
             p_cmd->result = init_display_hardware();
+            // The display has no device check (it is write-only over SPI), so its health comes from setting it up
+            telemetry_update_display_data(p_cmd->result == SUCCESS ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN);
             break;
         case OPERATION_DISPLAY_IMAGE:
-            p_cmd->result = display_image((const color_t *)p_cmd->data.display_data);
-            if (p_cmd->result == SUCCESS) {
-                // Photograph the image now that it is on the display
-                request_photo();
+            if (p_cmd->data_type == CMD_DATA_UPLINK) {
+                // The bitmap is in the CFDP buffer the uplink arrived in; display_image copies it out
+                const uplink_cmd_t *uplink_cmd = &p_cmd->data.uplink_cmd;
+                p_cmd->result = display_image((const color_t *)((const uint8_t *)uplink_cmd->header->buff + uplink_cmd->buff_offset));
+                uplink_cmd_release(uplink_cmd);
+            } else {
+                p_cmd->result = display_image((const color_t *)p_cmd->data.display_data);
+                if (p_cmd->result == SUCCESS) {
+                    // Photograph the image now that it is on the display
+                    request_photo();
+                }
             }
             break;
         case OPERATION_DISPLAY_STORED_IMAGE:

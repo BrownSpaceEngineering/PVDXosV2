@@ -9,8 +9,10 @@
 
 #include "perovskite_task.h"
 
+#include <stddef.h>
 #include <string.h>
 
+#include "checks/device_checks.h"
 #include "cmd_dispatcher.h"
 #include "drivers/mram/mram_map.h"
 #include "drivers/pmb/ina226.h"
@@ -106,7 +108,7 @@ command_t get_perovskite_sweep_command(void) {
     return (command_t){
         .target = p_perovskite_task,
         .operation = OPERATION_PEROVSKITE_SWEEP,
-        .data = {0},
+        .data = {{0}},
         .data_type = CMD_DATA_NONE,
         .result = PROCESSING,
     };
@@ -114,18 +116,64 @@ command_t get_perovskite_sweep_command(void) {
 
 /* ---------- MRAM ---------- */
 
+#ifndef NO_MRAM
 static uint32_t perovskite_slot_offset(uint8_t slot) {
     return (uint32_t)slot * PEROVSKITE_SLOT_SIZE;
 }
+#endif
 
 status_t perovskite_load_sweep(uint8_t slot, perovskite_sweep_t *p_sweep) {
     if (slot >= PEROVSKITE_SLOT_COUNT) {
         return ERROR_BAD_ARGS;
     }
+#ifdef NO_MRAM
+    (void)p_sweep;
+    return ERROR_READ_FAILED;
+#else
     if (!mram_record_load(MRAM_REGION_PEROVSKITE, perovskite_slot_offset(slot), p_sweep, sizeof(*p_sweep))) {
         return ERROR_READ_FAILED;
     }
     return SUCCESS;
+#endif
+}
+
+status_t perovskite_sweep_mram_offset(uint8_t slot, uint32_t *p_offset) {
+    if (slot >= PEROVSKITE_SLOT_COUNT) {
+        return ERROR_BAD_ARGS;
+    }
+#ifdef NO_MRAM
+    (void)p_offset;
+    return ERROR_READ_FAILED;
+#else
+    if (!mram_record_payload_offset(MRAM_REGION_PEROVSKITE, perovskite_slot_offset(slot), sizeof(perovskite_sweep_t), p_offset)) {
+        return ERROR_READ_FAILED;
+    }
+    return SUCCESS;
+#endif
+}
+
+status_t perovskite_newest_sweep_slot(uint8_t *p_slot) {
+#ifdef NO_MRAM
+    (void)p_slot;
+    return ERROR_READ_FAILED;
+#else
+    bool found = false;
+    uint32_t newest_sequence = 0;
+    for (uint8_t slot = 0; slot < PEROVSKITE_SLOT_COUNT; slot++) {
+        uint32_t offset;
+        uint32_t sequence;
+        if (perovskite_sweep_mram_offset(slot, &offset) != SUCCESS ||
+            !mram_region_read(MRAM_REGION_PEROVSKITE, offset + offsetof(perovskite_sweep_t, sequence), &sequence, sizeof(sequence))) {
+            continue;
+        }
+        if (!found || sequence > newest_sequence) {
+            found = true;
+            newest_sequence = sequence;
+            *p_slot = slot;
+        }
+    }
+    return found ? SUCCESS : ERROR_READ_FAILED;
+#endif
 }
 
 /**
@@ -133,8 +181,8 @@ status_t perovskite_load_sweep(uint8_t slot, perovskite_sweep_t *p_sweep) {
  * holds the oldest. Uses the sweep buffer, so it must not run during a sweep.
  */
 static status_t perovskite_scan_slots(void) {
-#ifdef PEROVSKITE_LOG_ONLY
-    info("perovskite: PEROVSKITE_LOG_ONLY is set, sweeps are logged but not saved to MRAM\n");
+#if defined(PEROVSKITE_LOG_ONLY) || defined(NO_MRAM)
+    info("perovskite: PEROVSKITE_LOG_ONLY or NO_MRAM is set, sweeps are logged but not saved to MRAM\n");
     slots_scanned = true;
     return SUCCESS;
 #else
@@ -162,7 +210,7 @@ static status_t perovskite_scan_slots(void) {
 }
 
 static status_t perovskite_save_sweep(void) {
-#ifdef PEROVSKITE_LOG_ONLY
+#if defined(PEROVSKITE_LOG_ONLY) || defined(NO_MRAM)
     return SUCCESS;
 #else
     if (!mram_record_save(MRAM_REGION_PEROVSKITE, perovskite_slot_offset(next_slot), &sweep, sizeof(sweep))) {
@@ -301,10 +349,17 @@ static void perovskite_send_telemetry(const perovskite_sweep_t *p_sweep) {
 
 // Called only by the perovskite task. Hardware is left alone while the task is disabled.
 static status_t perovskite_capture(void) {
+    // Without the board a sweep would only measure zeros and overwrite a real sweep in MRAM, so skip it. The hardware
+    // is set up again once the board comes back.
+    if (device_disabled(PEROVSKITE_ID)) {
+        hardware_ready = false;
+        return SUCCESS;
+    }
     if (!hardware_ready) {
         status_t status = perovskite_init_hardware();
         if (status != SUCCESS) {
             warning("perovskite: Hardware initialization failed (status=%d)\n", status);
+            device_report_failure(PEROVSKITE_ID);
             return status;
         }
         hardware_ready = true;
@@ -322,6 +377,9 @@ static status_t perovskite_capture(void) {
     if (status != SUCCESS) {
         if (status != ERROR_TASK_DISABLED) {
             warning("perovskite: Sweep not saved (status=%d)\n", status);
+        }
+        if (status == ERROR_PROCESSING_FAILED) {
+            device_report_failure(PEROVSKITE_ID); // Every step failed
         }
         return status;
     }
