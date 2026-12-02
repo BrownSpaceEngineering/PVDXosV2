@@ -25,17 +25,7 @@ state_id_t state_machine_get_current_state(void) {
 // Current inputs; only written by task manager.
 // TODO: battery_level starts full so that the example low-battery transitions in states.c do not
 // fire before anything has reported a real value
-static input_t inputs = {.battery_level = 1.0f, .power_state_override = AUTO};
-
-// When the last FORCE_HIGH arrived: each one restarts its POWER_FORCE_HIGH_DURATION_S
-static TickType_t force_high_start_tick;
-
-// Only logged, and release builds compile logging out
-[[maybe_unused]] static const char *const power_override_names[NUM_POWER_OVERRIDES] = {
-    [AUTO] = "AUTO",
-    [FORCE_LOW] = "FORCE_LOW",
-    [FORCE_HIGH] = "FORCE_HIGH",
-};
+static input_t inputs = {.battery_level = 1.0f};
 
 /* ---------- HELPERS ---------- */
 
@@ -112,25 +102,6 @@ static void enter_state(state_id_t next_state) {
     }
 }
 
-// Applies a power override from the ground (PUSP or SET_PWR_MODE). A FORCE_HIGH, even a repeated one, restarts its timer;
-// state_machine_check_transition() turns it back into AUTO once that runs out
-// TODO: persist FORCE_LOW / AUTO across resets: save them to MRAM here (only when they change: the ground may send the
-// PUSP bits on every directive) and load them in state_machine_init(); FORCE_HIGH expiry would then go back to the saved
-// mode instead of AUTO. For now every reset starts in AUTO
-static void set_power_override(power_override_t mode) {
-    if (mode >= NUM_POWER_OVERRIDES) {
-        warning("state_machine: ignoring invalid power override %d\n", (int)mode);
-        return;
-    }
-    if (mode == FORCE_HIGH) {
-        force_high_start_tick = xTaskGetTickCount();
-    }
-    if (mode != inputs.power_state_override) {
-        info("state_machine: power override %s -> %s\n", power_override_names[inputs.power_state_override], power_override_names[mode]);
-    }
-    inputs.power_state_override = mode;
-}
-
 /**
  * \fn copy_input
  *
@@ -186,7 +157,7 @@ static void copy_input(input_update_t update, const input_t *const p_new_values)
             inputs.override_photo_time = p_new_values->override_photo_time;
             break;
         case POWER_STATE_OVERRIDE_UPDATE:
-            set_power_override(p_new_values->power_state_override);
+            inputs.power_state_override = p_new_values->power_state_override;
             break;
         case NUM_INPUT_UPDATE_OPTIONS:
             // Not an input; listed so that the switch covers the whole enum
@@ -246,11 +217,6 @@ void state_machine_check_transition(void) {
 
     // Inputs the task manager knows itself are filled in here rather than sent as updates
     inputs.current_tick = xTaskGetTickCount();
-    if (inputs.power_state_override == FORCE_HIGH &&
-        inputs.current_tick - force_high_start_tick >= (TickType_t)POWER_FORCE_HIGH_DURATION_S * configTICK_RATE_HZ) {
-        info("state_machine: FORCE_HIGH expired, power override back to AUTO\n");
-        inputs.power_state_override = AUTO;
-    }
     inputs.utc_valid = utc_get(&inputs.current_utc) == SUCCESS;
     telemetry_update_state_inputs(&inputs);
 
