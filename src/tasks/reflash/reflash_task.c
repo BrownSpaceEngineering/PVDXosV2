@@ -16,7 +16,7 @@ reflash_task_memory_t reflash_mem;
 static uint8_t slot_buffer[FLASH_STAGE2_SIZE] __attribute__((aligned(4)));
 // Static lifetime: the task manager reads this after the command is queued.
 static input_update_data_t reflash_inputs = {
-    .input_update_bitmask = INPUT_UPDATE_BIT(REFLASH_UPDATE),
+    .input_update_bitmask = INPUT_UPDATE_BIT(REFLASH_PROGRESS_UPDATE),
 };
 
 static bool slot_crc_valid(void) {
@@ -79,7 +79,7 @@ void reflash_prepare_resume(void) {
 
 void reflash_report_completion(void) {
     // Completion means the scan finished, including any logged repair failures.
-    reflash_inputs.new_values.reflash_update_pending = false;
+    reflash_inputs.new_values.reflash_in_progress = false; // lets STATE_REFLASH return to IDLE
     command_t update = get_state_input_update_command(&reflash_inputs);
     const status_t status = enqueue_command(&update);
     if (status != SUCCESS) {
