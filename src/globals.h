@@ -132,6 +132,9 @@ typedef enum {
 
     // Perovskite operations (append to preserve existing operation values)
     OPERATION_PEROVSKITE_SWEEP, // p_data: NULL
+
+    // Reflash operations (append to preserve existing operation values)
+    OPERATION_REFLASH_CHECK, // No command data; check and repair bootloader slots
 } operation_t;
 
 // An enum to represent the different log levels that functions can use

@@ -14,6 +14,7 @@
 #include "display_task.h"
 #include "logging.h"
 #include "perovskite_task.h"
+#include "reflash_task.h"
 #include "state_machine.h"
 #include "task_list.h"
 
@@ -150,6 +151,16 @@ static void reflash_on_enter(state_id_t previous_state, const input_t *const inp
     if (status != SUCCESS) {
         // reflash_next_state gives up after REFLASH_START_TIMEOUT_MS, and IDLE then tries again
         warning("states: failed to enqueue reflash input update (status %d)\n", status);
+        return; // Do not start a scan whose start update could not be queued.
+    }
+
+    // Queue the start update first so it precedes any completion, even for NO_MRAM.
+    command_t scan = get_reflash_check_command();
+    const status_t scan_status = enqueue_command(&scan);
+    if (scan_status != SUCCESS) {
+        warning("states: failed to enqueue reflash scan command (status %d)\n", scan_status);
+        // Nothing is running; clear the progress flag using the normal completion path.
+        reflash_report_completion();
     }
 }
 
@@ -183,7 +194,7 @@ void init_states(void) {
         (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
                   .fetch_next_state = uhf_pass_next_state};
     mission_states[STATE_REFLASH] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task, p_reflash_task},
                   .fetch_next_state = reflash_next_state,
                   .on_enter = reflash_on_enter};
     mission_states[STATE_IDLE] =
