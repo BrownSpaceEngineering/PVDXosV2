@@ -58,6 +58,10 @@ static uint8_t spp_buffer[RADIO_DOWNLINK_MAX_SIZE];
 // DATASHEET(verify): reading an IRQS register clears all of its bits, not just the one being polled (5.3.1, 5.3.2.4)
 static uint8_t pending_bbc_irqs;
 
+// When the last valid frame from the ground ended, for UHF_TURNAROUND_MS. Only meaningful once heard_ground is set
+static TickType_t last_ground_frame;
+static bool heard_ground;
+
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
 // Ground station callsign, checked against the SPP secondary header of every uplinked packet that has one
@@ -362,11 +366,14 @@ uhf_rx_t uhf_rx_poll(uhf_ctx_t *ctx, uint32_t events) {
         return rx;
     }
 
+    const TickType_t received = xTaskGetTickCount();
     uhf_rx_classify(&rx);
     uhf_go_rx(); // RXFE leaves the radio in TXPREP, whether or not the frame was any good
 
     if (rx.kind != UHF_RX_NONE) {
         ctx->last_rx = xTaskGetTickCount();
+        last_ground_frame = received;
+        heard_ground = true;
     }
     return rx;
 }
@@ -899,6 +906,17 @@ static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char
     // A radio that failed its check sends nothing; the radio task sets the chip up again once it passes
     if (device_disabled(UHF_ID)) {
         return false;
+    }
+
+    // Every reply to the ground comes through here too. The radio stays in RX while this waits. Before
+    // mtq_quiet_begin(), so the magnetorquers aren't held off for the wait as well
+    if (heard_ground) {
+        const TickType_t since = xTaskGetTickCount() - last_ground_frame;
+        if (since < pdMS_TO_TICKS(UHF_TURNAROUND_MS)) {
+            vTaskDelay(pdMS_TO_TICKS(UHF_TURNAROUND_MS) - since);
+        } else {
+            heard_ground = false; // So that a much later tick wraparound can't look like a recent frame
+        }
     }
 
     mtq_quiet_begin();

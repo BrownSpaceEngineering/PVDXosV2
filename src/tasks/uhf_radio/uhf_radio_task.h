@@ -56,6 +56,11 @@
 #define UHF_BEACON_PERIOD_MS 60000 // Time from the end of one beacon burst to the start of the next
 #define UHF_BEACON_BURST_MS 10000  // How long BEACON keeps re-sending the beacon frame
 #define UHF_TX_TIMEOUT_MS 500
+// Shortest time from the end of a frame from the ground to our next transmission, so that a half-duplex ground station
+// is receiving again. pvdx_trx.py (gr-osmosdr) is deaf for about 0.55-0.62 s after its burst: gr-osmosdr sends about
+// 330 ms of silence before it stops TX, then reopening RX takes about 206 ms (measured). TODO: agree with the ground
+#define UHF_TURNAROUND_MS 750
+_Static_assert(UHF_TURNAROUND_MS < UHF_RETRY_MS, "a reply must go out before the ground re-sends what it answers");
 _Static_assert(UHF_TX_WINDOW_MS < UHF_LINK_TIMEOUT_MS, "ESTABLISH_SEND receives nothing, so it must yield before the link times out");
 
 // IRQ status of the sub-1 GHz radio and baseband core

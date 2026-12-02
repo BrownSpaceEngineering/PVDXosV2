@@ -97,7 +97,7 @@ status_t camera_capture(void) {
     if (status != SUCCESS) {
         warning("camera: Hardware initialization failed (status=%d)\n", status);
     } else if (!camera_stop_requested()) {
-        status = capture_rtt();
+        status = capture_mram(); // Saved to MRAM for SEND_PHOTO to downlink (capture_rtt() only streams it over the debugger)
         if (status != SUCCESS && status != ERROR_TASK_DISABLED) {
             warning("camera: Capture failed (status=%d)\n", status);
         }
