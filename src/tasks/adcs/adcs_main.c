@@ -58,8 +58,6 @@ void main_adcs(void *pvParameters) {
     // Each device check also initializes that sensor. These wait for up to a few hundred ms, so they run here rather
     // than before the scheduler.
 #ifdef PLANT_SIM
-    // The adcs-c plant simulates the sensors and magnetorquers, so the real ones are never touched, and the coils stay
-    // off (init_adcs() leaves them off). Nothing is restored from MRAM, since the plant has its own orbit and clock.
     warning("adcs: PLANT_SIM build, running against the simulated plant instead of the sensors and magnetorquers\n");
     body_reset();
     adcs_mock_init();
@@ -97,9 +95,20 @@ void main_adcs(void *pvParameters) {
     while (true) {
         debug("\n---------- ADCS Task Loop ----------\n");
 
+        // Bring back any sensor that failed its device check once it answers again
+        device_recheck_if_due(MAGNETOMETER_ID);
+        device_recheck_if_due(GYROSCOPE_ID);
+        device_recheck_if_due(PHOTODIODE_ID);
+
         // The coils are driven during this delay. vTaskDelayUntil is disabled in the ASF FreeRTOS config, so a whole
         // step takes this long plus its run time; dt is measured below so body() still sees the true step length
+#ifdef PLANT_SIM
+        // The plant advances a fixed PLANT_DT per tick however long the step takes, so there are no coils to drive:
+        // just yield so lower-priority tasks and the watchdog still run, and let the sim go faster than real time
+        os_delay_ms(1);
+#else
         os_delay_ms(ADCS_LOOP_PERIOD_MS);
+#endif
 
         // The following example is provided for later because ADCS wants to average gyro
         // readings over 100 ms, which is better done in the adcs task loop:

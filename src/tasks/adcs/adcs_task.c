@@ -29,6 +29,7 @@
 #include "state_machine.h"
 #include "task_list.h"
 #include "tasks/adcs/adcs_persist.h"
+#include "tasks/fuel_gauge/fuel_gauge_task.h"
 #include "utc.h"
 
 #define DEG_TO_RAD (3.14159265358979f / 180.0f)
@@ -51,6 +52,11 @@
 
 // TODO(blocked on hardware team): confirm these are V/R (the current at 100% duty); lower safety limits would get exceeded
 static const float MTQ_FULL_DUTY_CURRENT_A[3] = {0.156f, 0.156f, 0.104f};
+// MTQ_FULL_DUTY_CURRENT_A holds at this coil temperature. Above it, the copper coils' resistance rises by
+// MTQ_COIL_TEMP_COEFF_PER_C of its value per degree, so a full duty drives less current.
+// TODO(blocked on hardware team): the temperature MTQ_FULL_DUTY_CURRENT_A was measured at
+#define MTQ_REFERENCE_TEMP_C      20.0f
+#define MTQ_COIL_TEMP_COEFF_PER_C 0.00393f
 
 // The same values as the uplinked and downlinked tel_adcs_opmode_t. body() runs every step in both; the mode is
 // passed to it with body_set_detumble_only(), and body() does all of the control (B-dot, hand-off, pointing).
@@ -281,10 +287,8 @@ void adcs_compute_currents(const float *const last_mag, const float *const mag, 
 
 static void handle_read_failure(const device_id_t device, const char *const name) {
     warning("adcs: %s read failed\n", name);
-    // at this point we should check the device, as we've potentially run into a fault
-    // uncheck device to force the check function to run again
-    uncheck_device(device);
-    if (!check_device(device)) {
+    // The device may have failed: its check runs again, and disables it if it fails
+    if (device_report_failure(device)) {
         warning("adcs: %s device check failed after read failure\n", name);
         sensor_fault = true;
     }
@@ -393,14 +397,19 @@ void adcs_read_sensors(float *const mag_tesla, float *const gyro_rad_s, float *c
 /* ---------- ACTUATORS, TELEMETRY AND STATE MACHINE ---------- */
 
 void adcs_drive_magnetorquers(const float *const currents) {
+    // The fuel gauges' pack temperature stands in for the coils'. Without it, the duty isn't corrected.
+    float temp_c = MTQ_REFERENCE_TEMP_C;
+    (void)fuel_gauge_get_temperature(&temp_c);
+    const float resistance_scale = 1.0f + MTQ_COIL_TEMP_COEFF_PER_C * (temp_c - MTQ_REFERENCE_TEMP_C);
+
     float duty[3];
     for (size_t i = 0; i < 3; i++) {
-        duty[i] = isfinite(currents[i]) ? currents[i] / MTQ_FULL_DUTY_CURRENT_A[i] : 0.0f;
+        duty[i] = isfinite(currents[i]) ? currents[i] * resistance_scale / MTQ_FULL_DUTY_CURRENT_A[i] : 0.0f;
     }
 
     // TODO(blocked on hardware team): confirm positive duty gives a positive moment; a reversed coil makes B-dot spin us up
     mtq_set_all(duty[0], duty[1], duty[2]);
-    debug("adcs: magnetorquer duty [x,y,z]: [%f,%f,%f]\n", duty[0], duty[1], duty[2]);
+    debug("adcs: magnetorquer duty [x,y,z]: [%f,%f,%f] at %ld mC\n", duty[0], duty[1], duty[2], (long)(temp_c * 1000.0f));
 }
 
 void adcs_publish_telemetry(void) {
