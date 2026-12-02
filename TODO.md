@@ -71,3 +71,32 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - The new PUSP/pass tests haven't been run on the board (`make test` builds; results come over RTT).
 - No tests for the pass state-machine inputs (`uhf_set_pass()` skips the update before the scheduler starts), the deferred uplink commands, or the photo override.
 - Power override: the PUSP decoding, `SET_PWR_MODE` parsing and the IDLE / LOW_POWER_IDLE transitions are tested (`TESTS="pusp uplink states"`), but not run on the board yet. FORCE_HIGH expiry and the update reaching the task manager are untested (the task manager doesn't run before the scheduler); check on hardware with a shortened `POWER_FORCE_HIGH_DURATION_S`.
+
+## Ultraview findingd 
+Radio and pass handling
+
+1. A mid-pass SYN that changes the pass type briefly drops the satellite to IDLE (src/tasks/uhf_radio/uhf_state.c:130-132). uhf_link_check() sends a "pass down" update and then a "pass up" one, both from the same static uhf_pass_inputs. The task manager runs at a higher priority than the UHF task, so it acts on the first update straight away.
+   - It drops to IDLE, which suspends CFDP and runs uplink_commands_pass_exit() in the middle of the pass.
+   - That can release a deferred REBOOT, which then lets the watchdog reset the satellite.
+   - The comments in states.c say the pass states switch directly to each other; this path doesn't.
+   - Fix: send one update that sets the new pass type directly.
+2. A slow STXG2 can cause a fatal() when a pass ends (src/tasks/cfdp/cfdp_main.c:27, :205). The task manager waits only 3 s (CFDP_PARK_TIMEOUT_MS) for CFDP to confirm it has stopped.
+   - S-band bring-up can block for about 4 s: two mode polls of up to 2 s each.
+   - radio_sband_close() runs before the confirmation is sent and can take up to about 6 s.
+   - Fix: send the confirmation before closing the STXG2, or raise the timeout to the real worst case.
+3. A failed first S-band bring-up leaves the STXG2 powered (src/tasks/cfdp/radio_routing.c:259-266). sband_fail() calls radio_sband_close() while the state is still SBAND_OFF, so stxg2_power_off() is skipped. The radio can stay on for up to the 30 s retry, possibly in a mode that can transmit.
+   - Fix: call stxg2_power_off() unconditionally in sband_fail().
+4. Passes that start in REFLASH, PICTURE_CAPTURE or LOW_POWER_IDLE get no CFDP (src/states.c:223/232/238). None of these states moves to a pass state when one is pending.
+   - REFLASH is the worst case: reflash_in_progress is never cleared. After an hour of uptime the satellite enters REFLASH and CFDP stays off until the next reboot, so no uplinks or downlinks happen.
+5. A FORCE_HIGH power override never expires (src/states.h:45, state_machine.c:160). POWER_FORCE_HIGH_DURATION_S is defined and documented, but no code reads it. If the ground sets FORCE_HIGH and then loses contact, the satellite never enters low-power mode and could run the battery down to a brownout.
+   - Your latest commit (e0fce09) removed the timer implementation from state_machine.c. If that was deliberate, the comments in states.h, pusp.h and uplink_commands.c are now wrong.
+6. UHF transmit power dropped from 10 to 0 (src/tasks/uhf_radio/uhf_radio_task.h:27), and the explanatory comment was removed. That's about 10 dB less than before and than burn_uhf.c, which still uses 10. It looks like a leftover bench setting.
+
+Other
+
+7. A scheduled TAKE_PHOTO is cancelled by the next ordinary photo (display_task.c:22-25). override_take_photo is cleared after every photo, including routine sunlit ones taken before the scheduled time.
+8. The new uplink command sheet doesn't match the parser. The CSV numbers the commands from 1, but the uplink_parse.h enum starts at 0. The sheet also gives ADCS Update Parameters as 36 bytes, while the parser expects 40. A ground encoder built from the sheet would have its uplinks rejected or misread.
+9. NO_MRAM=1 builds no longer link. The new mram_record_save() calls in uplink_commands.c:105 and display_task.c:141 aren't wrapped in #ifdef NO_MRAM. I know you don't build that config, but the repo instructions say every MRAM user must skip its MRAM calls under that flag.
+10. Removing OPERATION_SET_ADCS_OP_MODE from globals.h:114 renumbers every later operation, which breaks the rule that new operations are appended so existing values stay the same. Logs and ground tools that decode operation numbers will show the wrong names.
+
+I'd fix 1–3 and 6 first, since they're in the radio code itself; 4 and 5 can cost you whole passes or the battery. Do you want me to verify and fix those?
