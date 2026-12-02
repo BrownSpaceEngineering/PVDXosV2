@@ -7,6 +7,7 @@
 #include "ccsds/radio_routing.h"
 #include "ccsds/uslp.h"
 #include "checks/device_checks.h"
+#include "drivers/magnetorquer/magnetorquer_driver.h"
 #include "hal_gpio.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
 #include "logging.h"
@@ -758,8 +759,45 @@ bool uhf_radio_is_ready(void) {
 }
 
 /**
+ * Sends one prepared frame with the coils quiet: TXPREP, send, poll until the frame is out. Leaves the radio in TXPREP.
+ * Called by uhf_send_frame_blocking(), which holds the magnetorquers off around it and handles a failure.
+ *
+ * \param what names the frame in warnings
+ * \return true if the frame was sent within UHF_TX_TIMEOUT_MS (failures are logged)
+ */
+static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *what) {
+    // DATASHEET(verify): assumes CMD=TXPREP while already in TXPREP (e.g. after the previous frame of a burst) is
+    // harmless and the state reads TXPREP straight away. The state diagram (5.2) doesn't show this transition explicitly
+    uhf_go_txprep();
+    if (!uhf_wait_txprep(UHF_STATE_TIMEOUT_MS)) {
+        warning("Radio: did not reach TXPREP for %s\n", what);
+        return false;
+    }
+
+    // Clear a TXFE left over from an earlier frame, so it isn't taken for this one. DATASHEET(verify): assumes TXFE stays
+    // set in IRQS until read, so a stale one is possible (5.3.2.4)
+    uhf_take_txfe();
+
+    int ret = at86_send_frame(&at86_dev, frame, len);
+    if (ret) {
+        warning("Radio: failed to send %s (%d)\n", what, ret);
+        return false;
+    }
+
+    // DATASHEET(verify): in baseband mode TXFE is set when the frame is out and the radio goes from TX to TXPREP by
+    // itself, without a TRXRDY IRQ (5.2.7, 5.3.2.4 IRQS.TXFE)
+    if (!uhf_wait_txfe(UHF_TX_TIMEOUT_MS)) {
+        warning("Radio: %s not sent within %d ms\n", what, UHF_TX_TIMEOUT_MS);
+        return false;
+    }
+    return true;
+}
+
+/**
  * Sends one prepared frame: TXPREP, send, poll until the frame is out. Leaves the radio in TXPREP. Refuses while
- * transmit is disabled.
+ * transmit is disabled. The magnetorquers are off for the whole frame: mtq_quiet_begin() switches them off and waits
+ * for their current to decay (MTQ_DECAY_MS after the last one switched off), and ADCS can't switch them on again until
+ * mtq_quiet_end(). Not for the burn sequence's beacons, which go out before the scheduler starts.
  *
  * \param what names the frame in warnings
  * \return true if the frame was sent within UHF_TX_TIMEOUT_MS (failures are logged)
@@ -776,34 +814,13 @@ static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char
         return false;
     }
 
-    // DATASHEET(verify): assumes CMD=TXPREP while already in TXPREP (e.g. after the previous frame of a burst) is
-    // harmless and the state reads TXPREP straight away. The state diagram (5.2) doesn't show this transition explicitly
-    uhf_go_txprep();
-    if (!uhf_wait_txprep(UHF_STATE_TIMEOUT_MS)) {
-        warning("Radio: did not reach TXPREP for %s\n", what);
-        uhf_send_failed();
-        return false;
+    mtq_quiet_begin();
+    const bool sent = uhf_send_frame_quiet(frame, len, what);
+    mtq_quiet_end();
+    if (!sent) {
+        uhf_send_failed(); // After mtq_quiet_end(): the check re-initializes the radio, and ADCS needn't wait for it
     }
-
-    // Clear a TXFE left over from an earlier frame, so it isn't taken for this one. DATASHEET(verify): assumes TXFE stays
-    // set in IRQS until read, so a stale one is possible (5.3.2.4)
-    uhf_take_txfe();
-
-    int ret = at86_send_frame(&at86_dev, frame, len);
-    if (ret) {
-        warning("Radio: failed to send %s (%d)\n", what, ret);
-        uhf_send_failed();
-        return false;
-    }
-
-    // DATASHEET(verify): in baseband mode TXFE is set when the frame is out and the radio goes from TX to TXPREP by
-    // itself, without a TRXRDY IRQ (5.2.7, 5.3.2.4 IRQS.TXFE)
-    if (!uhf_wait_txfe(UHF_TX_TIMEOUT_MS)) {
-        warning("Radio: %s not sent within %d ms\n", what, UHF_TX_TIMEOUT_MS);
-        uhf_send_failed();
-        return false;
-    }
-    return true;
+    return sent;
 }
 
 bool uhf_transmit_beacon(void) {
