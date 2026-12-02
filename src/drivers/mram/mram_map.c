@@ -17,6 +17,7 @@
 
 #include "image_format.h"
 #include "logging.h"
+#include "state_machine.h"
 
 #define MRAM_CHIP_COUNT 3u
 #define MRAM_PAGE_BYTES 256u // The driver's voting unit: mram_read_bytes() sizes must be a multiple of it
@@ -78,7 +79,8 @@ static void unlock(bool locked) {
 
 // Finds the MRAM address of `size` bytes at `offset` in `region`, if they fit there
 static bool region_address(mram_region_t region, uint32_t offset, uint32_t size, uint32_t *p_address) {
-    if (region >= MRAM_REGION_COUNT || offset > regions[region].size || size > regions[region].size - offset) {
+    if (state_machine_get_current_state() == STATE_LOW_POWER_IDLE || region >= MRAM_REGION_COUNT || offset > regions[region].size ||
+        size > regions[region].size - offset) {
         return false;
     }
     *p_address = regions[region].address + offset;
