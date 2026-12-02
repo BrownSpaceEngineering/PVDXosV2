@@ -6,6 +6,7 @@
 #include "ccsds.h"
 #include "ccsds/radio_routing.h"
 #include "ccsds/uslp.h"
+#include "checks/device_checks.h"
 #include "drivers/magnetorquer/magnetorquer_driver.h"
 #include "hal_gpio.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
@@ -744,8 +745,22 @@ bool uhf_beacon_prepare(void) {
 }
 
 /**
+ * A frame didn't go out: the radio may have failed. Its check runs again (device_report_failure()), and the chip is set
+ * up again whatever the check finds, since the check re-initializes the chip with its own settings, and a chip that
+ * stopped sending may have lost its configuration anyway. The radio task does that once uhf_radio_is_ready() is false.
+ */
+static void uhf_send_failed(void) {
+    uhf_radio_ready = false;
+    device_report_failure(UHF_ID);
+}
+
+bool uhf_radio_is_ready(void) {
+    return uhf_radio_ready;
+}
+
+/**
  * Sends one prepared frame with the coils quiet: TXPREP, send, poll until the frame is out. Leaves the radio in TXPREP.
- * Called by uhf_send_frame_blocking(), which holds the magnetorquers off around it.
+ * Called by uhf_send_frame_blocking(), which holds the magnetorquers off around it and handles a failure.
  *
  * \param what names the frame in warnings
  * \return true if the frame was sent within UHF_TX_TIMEOUT_MS (failures are logged)
@@ -794,10 +809,17 @@ static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char
         warning("Radio: transmit disabled, %s not sent\n", what);
         return false;
     }
+    // A radio that failed its check sends nothing; the radio task sets the chip up again once it passes
+    if (device_disabled(UHF_ID)) {
+        return false;
+    }
 
     mtq_quiet_begin();
     const bool sent = uhf_send_frame_quiet(frame, len, what);
     mtq_quiet_end();
+    if (!sent) {
+        uhf_send_failed(); // After mtq_quiet_end(): the check re-initializes the radio, and ADCS needn't wait for it
+    }
     return sent;
 }
 
