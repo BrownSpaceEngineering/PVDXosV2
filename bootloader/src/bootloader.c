@@ -5,7 +5,9 @@
 
 #include "boot_record.h"
 #include "flash_driver.h"
-#include "mram_driver.h"
+#ifndef NO_MRAM
+    #include "mram_driver.h"
+#endif
 #include "watchdog_driver.h"
 
 #define SCB_VTOR (*(volatile uint32_t *)0xE000ED08u)
@@ -13,9 +15,11 @@
 #define RTT_CONTROL_BLOCK_ADDR (0x20000000u)
 #define RTT_CONTROL_BLOCK_ID_SIZE (16u)
 
-static uint8_t block_buffer[FLASH_REPAIR_BLOCK_SIZE] __attribute__((aligned(4)));
 static volatile boot_record_t *const boot_record = (volatile boot_record_t *)BOOT_RECORD_ADDR;
 _Static_assert(FLASH_OS_APP_BLOCK_COUNT <= 64u, "boot record block masks hold 64 app blocks");
+
+#ifndef NO_MRAM
+static uint8_t block_buffer[FLASH_REPAIR_BLOCK_SIZE] __attribute__((aligned(4)));
 
 static bool header_is_valid(const image_header_t *header) {
     return header->magic == IMAGE_MAGIC && header->app_block_count != 0u && header->app_block_count <= FLASH_OS_APP_BLOCK_COUNT &&
@@ -231,10 +235,13 @@ static boot_repair_t repair_os_from_mram(void) {
     }
     return BOOT_REPAIR_DONE;
 }
+#endif // NO_MRAM
 
 static void go_to_app(void) {
     watchdog_pet();
+#ifndef NO_MRAM
     spi_m_sync_disable(&SPI_MRAM);
+#endif
     NVIC_DisableIRQ(NVMCTRL_0_IRQn);
     NVIC_DisableIRQ(NVMCTRL_1_IRQn);
     flash_enable_caches();
@@ -249,15 +256,23 @@ static void go_to_app(void) {
 
 int main(void) {
     watchdog_setup();
-    // RAM survives a reset, so the last OS's RTT control block is still there. Hide it until the OS rebuilds it, so an
-    // attached J-Link does not follow its buffer pointers into RAM that stage 2 is about to reuse.
+    // Bench-only safeguard; a no-op in flight, where no debug probe is attached and the OS re-creates its RTT control
+    // block first thing. RAM survives a reset, so the last OS's control block (with its "SEGGER RTT" ID) is still
+    // there; erasing the ID stops an attached J-Link from reading or writing through its stale buffer pointers, which
+    // can land in the RAM stage 2 is using, until the OS rebuilds the block.
     memset((void *)RTT_CONTROL_BLOCK_ADDR, 0, RTT_CONTROL_BLOCK_ID_SIZE);
     if (boot_record->magic != BOOT_RECORD_MAGIC) {
-        // Entered without stage 1 (e.g. a debugger): start a record so the OS still sees what stage 2 did.
+        // Never happens in flight: the reset vector is stage 1, which always starts the record before jumping here.
+        // Only a debugger that starts a stage-2 copy directly gets here; start a record (stage2_slot =
+        // BOOT_STAGE2_SLOT_UNKNOWN) so the OS still sees what stage 2 did.
         memset((void *)boot_record, 0, sizeof(*boot_record));
         boot_record->magic = BOOT_RECORD_MAGIC;
     }
     atmel_start_init();
+#ifdef NO_MRAM
+    // MRAM is never touched: flash is not checked, and a refresh request stays pending for a build that has MRAM
+    boot_record->repair = BOOT_REPAIR_DISABLED;
+#else
     mram_status_t mram_status = mram_init();
     boot_record->mram_status_init = mram_status;
     bool mram_available = mram_healthy_count(mram_status) != 0u;
@@ -274,5 +289,6 @@ int main(void) {
 
     boot_record->repair = mram_available ? repair_os_from_mram() : BOOT_REPAIR_NO_MRAM;
     boot_record->mram_status_final = mram_get_status();
+#endif
     go_to_app();
 }

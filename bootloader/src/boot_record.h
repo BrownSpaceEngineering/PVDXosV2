@@ -38,6 +38,7 @@ typedef enum {
     BOOT_REPAIR_HEADER_READ_FAILED = 2,
     BOOT_REPAIR_NO_IMAGE = 3, // MRAM holds no valid golden header.
     BOOT_REPAIR_DONE = 4,
+    BOOT_REPAIR_DISABLED = 5, // Stage 2 built with NO_MRAM: MRAM never touched, flash not checked.
 } boot_repair_t;
 
 typedef enum {

@@ -138,6 +138,9 @@ static void log_boot_record(void) {
             case BOOT_REPAIR_HEADER_READ_FAILED:
                 warning("Boot: flash repair skipped: MRAM header read failed\n");
                 break;
+            case BOOT_REPAIR_DISABLED:
+                warning("Boot: stage 2 built with NO_MRAM: flash not checked against MRAM\n");
+                break;
             case BOOT_REPAIR_NO_IMAGE:
                 warning("Boot: flash repair skipped: MRAM holds no valid golden image\n");
                 break;

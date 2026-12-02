@@ -10,26 +10,35 @@
 #include "task_list.h"
 #include "watchdog_task.h"
 
-#define BOOTLOADER_CRC_SIZE (FLASH_STAGE2_SIZE - sizeof(uint32_t))
-
 reflash_task_memory_t reflash_mem;
-static uint8_t slot_buffer[FLASH_STAGE2_SIZE] __attribute__((aligned(4)));
+
 // Static lifetime: the task manager reads this after the command is queued.
 static input_update_data_t reflash_inputs = {
     .input_update_bitmask = INPUT_UPDATE_BIT(REFLASH_PROGRESS_UPDATE),
 };
-
-static bool slot_crc_valid(void) {
-    uint32_t stored_crc;
-    memcpy(&stored_crc, slot_buffer + BOOTLOADER_CRC_SIZE, sizeof(stored_crc));
-    return crc32(slot_buffer, BOOTLOADER_CRC_SIZE) == stored_crc;
-}
 
 void reflash_checkin(void) {
     pvdx_task_t *current = get_current_task();
     if (current != NULL && current->has_registered) {
         watchdog_checkin(current);
     }
+}
+
+#ifdef NO_MRAM
+// A NO_MRAM build has no golden copy to check against or repair from (and no crc32), so a scan does nothing
+status_t reflash_bootloaders(void) {
+    info("reflash: NO_MRAM build, skipping the bootloader check\n");
+    return SUCCESS;
+}
+#else
+    #define BOOTLOADER_CRC_SIZE (FLASH_STAGE2_SIZE - sizeof(uint32_t))
+
+static uint8_t slot_buffer[FLASH_STAGE2_SIZE] __attribute__((aligned(4)));
+
+static bool slot_crc_valid(void) {
+    uint32_t stored_crc;
+    memcpy(&stored_crc, slot_buffer + BOOTLOADER_CRC_SIZE, sizeof(stored_crc));
+    return crc32(slot_buffer, BOOTLOADER_CRC_SIZE) == stored_crc;
 }
 
 // Only this task calls the scan; MRAM/SPI initialization belongs to OS startup.
@@ -70,6 +79,7 @@ status_t reflash_bootloaders(void) {
     }
     return result;
 }
+#endif // NO_MRAM
 
 // The task manager calls this before every enable/resume. One notification
 // releases one scan, even if the previous completion has not returned yet.

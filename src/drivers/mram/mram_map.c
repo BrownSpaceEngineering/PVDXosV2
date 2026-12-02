@@ -17,7 +17,6 @@
 
 #include "image_format.h"
 #include "logging.h"
-#include "peripheral_clk_config.h" // CONF_GCLK_SERCOM0_CORE_FREQUENCY
 
 #define MRAM_CHIP_COUNT 3u
 #define MRAM_PAGE_BYTES 256u // The driver's voting unit: mram_read_bytes() sizes must be a multiple of it
@@ -88,14 +87,7 @@ static bool region_address(mram_region_t region, uint32_t offset, uint32_t size,
 
 static mram_status_t init_status = 0;
 
-// SPI clock for all three chips in PVDXos. The bootloader keeps its ASF configuration.
-#define MRAM_SPI_HZ 1000000
-
 mram_status_t mram_map_init(void) {
-    // spi_m_sync_set_baudrate() takes the BAUD register value, not a frequency, and only while the SPI is disabled;
-    // mram_init() enables it.
-    spi_m_sync_disable(&SPI_MRAM);
-    spi_m_sync_set_baudrate(&SPI_MRAM, CONF_GCLK_SERCOM0_CORE_FREQUENCY / (2 * MRAM_SPI_HZ) - 1);
     init_status = mram_init();
     return init_status;
 }

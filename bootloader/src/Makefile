@@ -16,8 +16,15 @@ export NUM_BOOTLOADERS := 8
 STAGE2_OBJS := \
 ../src/bootloader.o \
 ../src/flash_driver.o \
-../src/mram_driver.o \
 ../src/watchdog_driver.o
+
+# `make NO_MRAM=1` (also works from the top-level Makefile) builds a stage 2 that never touches MRAM: it doesn't check
+# or repair flash, leaves any flash_to_mram request pending, and jumps straight to PVDXos. Not for flight builds.
+ifneq ($(NO_MRAM),)
+CFLAGS += -DNO_MRAM
+else
+STAGE2_OBJS += ../src/mram_driver.o
+endif
 
 export OBJS := $(STAGE2_OBJS)
 

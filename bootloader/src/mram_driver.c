@@ -20,7 +20,12 @@ _|"""""|_|"""""|_|"""""|_|"""""|
  */
 #include "mram_driver.h"
 
+#include "peripheral_clk_config.h" // CONF_GCLK_SERCOM0_CORE_FREQUENCY
 #include "watchdog_driver.h"
+
+// SPI clock for all three chips. Set here rather than in ASF so the bootloader and PVDXos agree: their generated
+// configs differ (PVDXos's ASF/config/hpl_sercom_config.h has SERCOM0 at 50 kHz).
+#define MRAM_SPI_HZ 1000000u
 
 // MRAM Command Bytes
 #define CMD_WREN 0x06   // Write Enable
@@ -429,8 +434,15 @@ bool mram_read_bytes(uint32_t address, uint8_t *data, uint32_t size, bool *repli
  * @brief Initializes MRAM modules.
  * @return An `mram_status_t` with the status of the three MRAM modules.
  */
-mram_status_t mram_init(void) {
+// spi_m_sync_set_baudrate() takes the BAUD register value, not a frequency, and only while the SPI is disabled
+static void mram_spi_enable(void) {
+    spi_m_sync_disable(&SPI_MRAM);
+    spi_m_sync_set_baudrate(&SPI_MRAM, CONF_GCLK_SERCOM0_CORE_FREQUENCY / (2u * MRAM_SPI_HZ) - 1u);
     spi_m_sync_enable(&SPI_MRAM);
+}
+
+mram_status_t mram_init(void) {
+    mram_spi_enable();
 
     gpio_set_pin_level(MRAM1_CS, true);
     gpio_set_pin_level(MRAM2_CS, true);
@@ -465,7 +477,7 @@ mram_status_t mram_init_for_reads(void) {
     gpio_set_pin_level(MRAM1_CS, true);
     gpio_set_pin_level(MRAM2_CS, true);
     gpio_set_pin_level(MRAM3_CS, true);
-    spi_m_sync_enable(&SPI_MRAM);
+    mram_spi_enable();
     delay_ms(50);
 
     mram_status_t status = 0;
