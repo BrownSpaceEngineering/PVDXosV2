@@ -9,9 +9,9 @@
  */
 
 #include "checks/device_checks.h"
-#include "logging.h"
-#include "fuel_gauge_task.h"
 #include "cmd_dispatcher.h"
+#include "fuel_gauge_task.h"
+#include "logging.h"
 #include "os_delay.h"
 #include "tasks/task_manager/state_machine.h"
 #include "telemetry/telemetry.h"
@@ -60,7 +60,7 @@ void main_fuel_gauge(void *pvParameters) {
     if (status != SUCCESS) {
         warning("fuel_gauge: init_fuel_gauges() failed (status=%d)\n", status);
     } else {
-        info("fuel_gauge: initialized\n");
+        debug("fuel_gauge: initialized\n");
     }
 
     // Kept below the watchdog timeout/2 so the task still checks in on time.
@@ -88,9 +88,8 @@ void main_fuel_gauge(void *pvParameters) {
                 continue;
             }
             telemetry_update_eps_data(ch, p->soc_pct, p->pack_voltage, p->current_a, p->temp_c);
-            info("fuel_gauge: pack %u SOC=%ld m%%  Vpack=%ld mV  I=%ld mA  T=%ld mC\n", ch,
-                 (long)(p->soc_pct * 1000.0f), (long)(p->pack_voltage * 1000.0f),
-                 (long)(p->current_a * 1000.0f), (long)(p->temp_c * 1000.0f));
+            debug("fuel_gauge: pack %u SOC=%ld m%%  Vpack=%ld mV  I=%ld mA  T=%ld mC\n", ch, (long)(p->soc_pct * 1000.0f),
+                  (long)(p->pack_voltage * 1000.0f), (long)(p->current_a * 1000.0f), (long)(p->temp_c * 1000.0f));
             if (!any_valid || p->soc_pct < min_soc_pct) {
                 min_soc_pct = p->soc_pct;
             }
@@ -124,7 +123,7 @@ void main_fuel_gauge(void *pvParameters) {
         if (enqueue_command(&cmd_battery) != SUCCESS) {
             warning("fuel_gauge: Failed to enqueue battery level update\n");
         }
-        info("fuel_gauge: battery level %ld/1000\n", (long)(level * 1000.0f));
+        debug("fuel_gauge: battery level %ld/1000\n", (long)(level * 1000.0f));
 
         if (fg_alrt_asserted()) {
             warning("fuel_gauge: ALRT asserted - scanning\n");
