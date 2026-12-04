@@ -10,14 +10,14 @@
  * still found by the next. To add a region, take free space after the last one, add it to mram_region_t and to the
  * table and checks in mram_map.c.
  *
- *   0x000000  bootloader golden copy of the flash OS image (MRAM_OS_ADDR)          512 KB
- *   0x080000  bootloader golden copy of the bootloaders (MRAM_BOOTLOADER_ADDR)       72 KB
+ *   0x000000  bootloader golden copy of the flash OS image (MRAM_OS_ADDR)        512 KB
+ *   0x080000  bootloader golden copy of the bootloaders (MRAM_BOOTLOADER_ADDR)    72 KB
  *   0x092000  unused guard                                                         4 KB
  *   0x093000  MRAM_REGION_BURN_RECORD                                              4 KB
  *   0x094000  MRAM_REGION_ADCS                                                     4 KB
  *   0x095000  MRAM_REGION_PEROVSKITE                                              32 KB
  *   0x09D000  MRAM_REGION_CAMERA                                                 388 KB
- *   0x0FE000  free, to the end of the chip at 0x100000                             8 KB
+ *   0x0FE000  MRAM_REGION_DISPLAY_BITMAP                                           8 KB
  */
 
 #include <stdbool.h>
@@ -37,6 +37,8 @@
 #define MRAM_PEROVSKITE_SIZE (0x8000u)
 #define MRAM_CAMERA_ADDRESS (0x09D000u)
 #define MRAM_CAMERA_SIZE (0x61000u)
+#define MRAM_DISPLAY_BITMAP_ADDRESS (0x0FE000u)
+#define MRAM_DISPLAY_BITMAP_SIZE (0x2000u)
 
 typedef enum {
     MRAM_REGION_BURN_RECORD,    // main.c's burn wait progress
