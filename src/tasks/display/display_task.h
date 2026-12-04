@@ -10,11 +10,9 @@
 #include "logging.h"
 #include "watchdog_task.h"
 
-// Images kept in MRAM_REGION_DISPLAY, each a record of DISPLAY_BUFFER_SIZE bytes. The stored image is what
-// OPERATION_DISPLAY_STORED_IMAGE shows; the incoming slot is for receiving a new image without losing the stored one
+// The image OPERATION_DISPLAY_STORED_IMAGE shows, kept in MRAM_REGION_DISPLAY as a record of DISPLAY_BUFFER_SIZE bytes
 #define DISPLAY_IMAGE_RECORD_SIZE (MRAM_RECORD_OVERHEAD + DISPLAY_BUFFER_SIZE)
 #define DISPLAY_STORED_IMAGE_OFFSET 0u
-#define DISPLAY_INCOMING_IMAGE_OFFSET DISPLAY_IMAGE_RECORD_SIZE
 
 // FreeRTOS Task structs
 // Memory for the display task

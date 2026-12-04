@@ -89,12 +89,12 @@ typedef enum {
     OPERATION_CHECKIN, // p_data: TaskHandle_t *handle
 
     // Task-Manager operations
-    OPERATION_INIT_SUBTASKS,    // p_data: NULL
-    OPERATION_ENABLE_SUBTASK,   // p_data: TaskHandle_t *handle
-    OPERATION_DISABLE_SUBTASK,  // p_data: TaskHandle_t *handle
-    OPERATION_REBOOT,           // p_data: NULL
-    OPERATION_TRANSMIT_ON_OFF,  // p_data: NULL
-    OPERATION_SET_POWER_MODE,   // p_data: NULL
+    OPERATION_INIT_SUBTASKS,   // p_data: NULL
+    OPERATION_ENABLE_SUBTASK,  // p_data: TaskHandle_t *handle
+    OPERATION_DISABLE_SUBTASK, // p_data: TaskHandle_t *handle
+    OPERATION_REBOOT,          // p_data: NULL
+    OPERATION_TRANSMIT_ON_OFF, // p_data: NULL
+    OPERATION_SET_POWER_MODE,  // p_data: NULL
 
     // Display operations
     OPERATION_DISPLAY_IMAGE, // p_data: const uint8_t *display_data
@@ -134,6 +134,8 @@ typedef enum {
 
     // Display operations (append to preserve existing operation values)
     OPERATION_DISPLAY_STORED_IMAGE, // p_data: NULL; the image saved in MRAM, or IMAGE_BUFFER_PVDX if there is none
+    // Reflash operations (append to preserve existing operation values)
+    OPERATION_REFLASH_CHECK, // No command data; check and repair bootloader slots
 } operation_t;
 
 // An enum to represent the different log levels that functions can use

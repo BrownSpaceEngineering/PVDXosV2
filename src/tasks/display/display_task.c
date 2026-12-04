@@ -119,8 +119,8 @@ status_t clear_image(void) {
 
 /* ---------- NON-DISPATCHABLE FUNCTIONS (do not go through the command dispatcher) ---------- */
 
-_Static_assert(DISPLAY_INCOMING_IMAGE_OFFSET + DISPLAY_IMAGE_RECORD_SIZE <= MRAM_DISPLAY_SIZE,
-               "the stored and incoming display images must fit MRAM_REGION_DISPLAY");
+_Static_assert(DISPLAY_STORED_IMAGE_OFFSET + DISPLAY_IMAGE_RECORD_SIZE <= MRAM_DISPLAY_SIZE,
+               "the stored display image must fit MRAM_REGION_DISPLAY");
 
 /**
  * \fn display_store_image

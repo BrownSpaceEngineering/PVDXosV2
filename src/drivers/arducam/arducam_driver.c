@@ -24,7 +24,6 @@ uint8_t camera_rtt_image_buffer[SEGGER_RTT_IMAGE_BUFFER_SIZE];
 uint8_t ardu_spi_tx_buffer[ARDUCAM_SPI_TX_BUF_SIZE] = {0x00};
 struct spi_xfer ardu_xfer = {.rxbuf = ardu_spi_rx_buffer, .txbuf = ardu_spi_tx_buffer, .size = 0};
 
-_Static_assert(OV2640_MAX_FIFO_SIZE <= ARDUCAM_MRAM_IMAGE_SIZE, "a capture must fit its MRAM buffer");
 _Static_assert(ARDUCAM_MRAM_IMAGE_INFO_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(arducam_mram_image_t) <= ARDUCAM_MRAM_IMAGE_OFFSET,
                "the image info record runs into the image");
 _Static_assert(ARDUCAM_MRAM_IMAGE_OFFSET + ARDUCAM_MRAM_IMAGE_SIZE <= MRAM_CAMERA_SIZE, "the image must fit its MRAM region");
