@@ -33,4 +33,6 @@ If you want to get rid of the red squiggly lines:
     #error "Multiple build type flags set! (UNITTEST && RELEASE) Must be exactly one of: {DEVBUILD, UNITTEST, RELEASE}"
 #endif
 
+void pvdx_main(void);
+
 #endif // MAIN_H
