@@ -24,12 +24,12 @@
 #include "libraries/adcs/include/quat.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
 #include "logging.h"
-#include "telemetry/telemetry.h"
 #include "os_delay.h"
 #include "state_machine.h"
 #include "task_list.h"
 #include "tasks/adcs/adcs_persist.h"
 #include "tasks/fuel_gauge/fuel_gauge_task.h"
+#include "telemetry/telemetry.h"
 #include "utc.h"
 
 #define DEG_TO_RAD (3.14159265358979f / 180.0f)
@@ -255,6 +255,12 @@ void exec_command_adcs(command_t *const p_cmd) {
                 last_utc_save_time = p_cmd->data.unix_time;
             }
             break;
+        case OPERATION_SET_KEPLER_COEFF:   // TODO: load from MRAM_REGION_ADCS_UPLINK (UPLINK_MRAM_KEPLER_OFFSET) and apply
+        case OPERATION_ADCS_UPDATE_PARAMS: // TODO: load from MRAM_REGION_ADCS_UPLINK (UPLINK_MRAM_ADCS_PARAMS_OFFSET) and apply
+        case OPERATION_SET_UNIX_TIME:      // TODO: decide whether the UHF task's per-packet ground timestamp should set UTC
+            warning("adcs: operation %d not implemented, ignoring\n", p_cmd->operation);
+            p_cmd->result = ERROR_NOT_READY;
+            break;
         default:
             fatal("adcs: Invalid operation! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
             break;
@@ -295,7 +301,7 @@ static void handle_read_failure(const device_id_t device, const char *const name
 }
 
 // Commanding a single measurement here means that it only happens while the magnetorquers are off
-static status_t read_magnetometer_single(mag_data_t *const reading) {
+static status_t read_magnetometer_single(mag_raw_reading_t *const raw, mag_data_t *const reading) {
     // The gain is only set once the device check has passed
     if (!check_device(MAGNETOMETER_ID)) {
         return ERROR_NOT_READY;
@@ -307,17 +313,18 @@ static status_t read_magnetometer_single(mag_data_t *const reading) {
     }
 
     os_delay_ms(ADCS_MAG_CONVERSION_MS);
-    result = magnetometer_read(NULL, reading);
+    result = magnetometer_read(raw, reading);
     for (size_t i = 0; result == ERROR_NOT_READY && i < ADCS_MAG_MAX_EXTRA_CHECKS; i++) {
         os_delay_ms(1);
-        result = magnetometer_read(NULL, reading);
+        result = magnetometer_read(raw, reading);
     }
     return result;
 }
 
 status_t adcs_read_magnetometer(float *const mag_tesla) {
+    mag_raw_reading_t raw;
     mag_data_t reading;
-    const status_t result = read_magnetometer_single(&reading);
+    const status_t result = read_magnetometer_single(&raw, &reading);
 
     if (result != SUCCESS) {
         handle_read_failure(MAGNETOMETER_ID, "magnetometer");
@@ -326,6 +333,7 @@ status_t adcs_read_magnetometer(float *const mag_tesla) {
         }
         return result;
     }
+    telemetry_update_magnetometer_readings(&raw, &reading);
 
     // Left in the magnetometer's own [U8, U9, U10] axes: body() maps them to the body frame itself (sensor_frames.h)
     mag_tesla[0] = reading.x * MICROTESLA_TO_TESLA;
@@ -364,6 +372,7 @@ status_t adcs_read_photodiodes(float *const photodiodes) {
         memset(photodiodes, 0, NUM_DIODES * sizeof(float));
         return result;
     }
+    telemetry_update_photodiode_data(codes);
 
     // TODO(blocked on hardware team): confirm PHD_n is wired to PHOTODIODES[n], and that MIN/MAX_READING are in volts
     for (size_t i = 0; i < NUM_DIODES; i++) {
@@ -409,7 +418,49 @@ void adcs_drive_magnetorquers(const float *const currents) {
 
     // TODO(blocked on hardware team): confirm positive duty gives a positive moment; a reversed coil makes B-dot spin us up
     mtq_set_all(duty[0], duty[1], duty[2]);
+    telemetry_update_magnetorquer_data(&(mag_torque_input_t){.x = duty[0], .y = duty[1], .z = duty[2]});
     debug("adcs: magnetorquer duty [x,y,z]: [%f,%f,%f] at %ld mC\n", duty[0], duty[1], duty[2], (long)(temp_c * 1000.0f));
+}
+
+static uint16_t saturate_u16(uint32_t value) {
+    return value > UINT16_MAX ? UINT16_MAX : (uint16_t)value;
+}
+
+static uint8_t saturate_u8(uint32_t value) {
+    return value > UINT8_MAX ? UINT8_MAX : (uint8_t)value;
+}
+
+// Copies adcs-c's sensor and orbit check counters into the downlink's sizes
+static void adcs_fill_rejects(tel_adcs_rejects_t *const out) {
+    body_sensor_rejects_t rejects;
+    body_get_sensor_rejects(&rejects);
+
+    out->gyro_stuck = saturate_u16(rejects.gyro_stuck);
+    out->gyro_spike = saturate_u16(rejects.gyro_spike);
+    out->mag_stuck = saturate_u16(rejects.mag_stuck);
+    out->mag_norm = saturate_u16(rejects.mag_norm);
+    out->mag_nan = saturate_u16(rejects.mag_nan);
+    out->innovation_gated = saturate_u16(rejects.innovation_gated);
+    out->null_ptr = saturate_u16(rejects.null_ptr);
+    out->bad_dt = saturate_u16(rejects.bad_dt);
+
+    _Static_assert(NUM_DIODES <= 8 * sizeof(out->pd_failing_mask), "every photodiode needs a bit in pd_failing_mask");
+    uint32_t pd_total = 0;
+    memset(out->pd_failing_mask, 0, sizeof(out->pd_failing_mask));
+    for (size_t k = 0; k < NUM_DIODES; k++) {
+        pd_total = rejects.pd_rejected[k] > UINT32_MAX - pd_total ? UINT32_MAX : pd_total + rejects.pd_rejected[k];
+        if (rejects.pd_rejects_streak[k] >= TEL_ADCS_PD_FAILING_TICKS) {
+            out->pd_failing_mask[k / 8] |= (uint8_t)(1u << (k % 8));
+        }
+    }
+    out->pd_rejects_total = saturate_u16(pd_total);
+
+    out->tle_accepted = saturate_u8(rejects.tle_accepted);
+    out->tle_rejected = saturate_u8(rejects.tle_rejected);
+    out->tle_last_reject = saturate_u8(rejects.tle_last_reject);
+    out->orbit_fail_streak = saturate_u16(rejects.orbit_fail_streak);
+    out->orbit_fail_reason = saturate_u8(rejects.orbit_fail_reason);
+    out->gyro_fail_streak = saturate_u16(rejects.gyro_fail_streak);
 }
 
 void adcs_publish_telemetry(void) {
@@ -428,7 +479,8 @@ void adcs_publish_telemetry(void) {
         memset(telemetry.position, 0, sizeof(telemetry.position));
     }
     body_get_gyro_bias(telemetry.gyro_bias);
-    // TODO(blocked on adcs-c): fill covariance_diag once body.h exposes the filter covariance's diagonal
+    body_get_covariance_diag(telemetry.covariance_diag);
+    adcs_fill_rejects(&telemetry.rejects);
 
     adcs_tle_t tle;
     if (body_get_tle(tle.mean, &tle.bstar, &tle.epoch_jd)) {
@@ -454,6 +506,7 @@ void adcs_publish_telemetry(void) {
     taskENTER_CRITICAL();
     telemetry_snapshot = telemetry;
     taskEXIT_CRITICAL();
+    telemetry_update_adcs_data(&telemetry);
 
     debug("adcs: mode: %d, pointing: %d, attitude valid: %d, filter resets: %d, min free stack: %lu words\n", adcs_mode, body_is_pointing(),
           attitude_valid, body_get_filter_resets(), (unsigned long)uxTaskGetStackHighWaterMark(NULL));

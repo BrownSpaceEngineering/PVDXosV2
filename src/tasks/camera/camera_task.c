@@ -9,6 +9,7 @@
 #include "os_delay.h"
 #include "semphr.h"
 #include "task_list.h"
+#include "telemetry/telemetry.h"
 
 static volatile bool stop_requested = false;
 static StaticSemaphore_t stop_ack_storage;
@@ -67,7 +68,7 @@ command_t get_camera_capture_command(void) {
     return (command_t){
         .target = p_camera_task,
         .operation = OPERATION_CAMERA_CAPTURE,
-        .data = {{0}},
+        .data = {0},
         .data_type = CMD_DATA_NONE,
         .result = PROCESSING,
     };
@@ -96,20 +97,19 @@ status_t camera_capture(void) {
     if (status != SUCCESS) {
         warning("camera: Hardware initialization failed (status=%d)\n", status);
     } else if (!camera_stop_requested()) {
-        status = capture_rtt();
+        status = capture_mram(); // Saved to MRAM for SEND_PHOTO to downlink (capture_rtt() only streams it over the debugger)
         if (status != SUCCESS && status != ERROR_TASK_DISABLED) {
             warning("camera: Capture failed (status=%d)\n", status);
         }
     }
     // Asleep whenever this returns, so a disabled camera task leaves the camera asleep too
     arducam_sleep();
-    if (camera_stop_requested()) {
-        return ERROR_TASK_DISABLED;
-    }
-    if (status != SUCCESS && status != ERROR_TASK_DISABLED) {
+    const status_t result = camera_stop_requested() ? ERROR_TASK_DISABLED : status;
+    telemetry_update_camera_data(result, (uint8_t)ARDUCAM_DEFAULT_RESOLUTION);
+    if (result != SUCCESS && result != ERROR_TASK_DISABLED) {
         device_report_failure(CAMERA_ID);
     }
-    return status;
+    return result;
 }
 
 void exec_command_camera(command_t *const p_cmd) {

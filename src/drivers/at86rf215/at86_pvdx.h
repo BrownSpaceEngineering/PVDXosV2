@@ -4,11 +4,10 @@
  * Extracted from `radio-task` by Alex on 10/29, and kept separate from the UHF radio task's own helpers in
  * src/tasks/uhf_radio/uhf_radio_task.c. The functions have a burn_ prefix so that both copies can link. They are NOT
  * interchangeable. This copy differs in that it:
- *   - sets rf_femode_09 to AT86RF215_RF_FEMODE0 (the radio task uses AT86RF215_RF_FEMODE1)
  *   - clears EXTLNABYP in AUXS during init (the radio task does not)
  *   - has the AT86_MR_FSK_LINK config (the radio task does not)
  *
- * TODO: merge into one implementation. Which FEMODE is right for RF09 has to be decided and tested on hardware first.
+ * TODO: merge into one implementation.
  */
 
 #ifndef AT86_PVDX_H
@@ -19,6 +18,7 @@
 #include <stdint.h>
 
 #include "at86rf215.h"
+#include "at86rf215_helpers.h"
 
 #define AT86_RF_IRQ_WAKEUP (1u << 0)
 #define AT86_RF_IRQ_TRXRDY (1u << 1)
@@ -30,9 +30,6 @@
 #define AT86_BBC_PC_FCSOK   (1u << 5)
 #define AT86_AUXS_EXTLNABYP (1u << 7)
 #define AT86_FCS_LEN        2
-
-#define AT86_PADFE_TX (AT86RF215_RF_FEMODE1 << 6)
-#define AT86_PADFE_RX (AT86RF215_RF_FEMODE0 << 6)
 
 typedef enum
 {

@@ -16,8 +16,9 @@
  *   0x093000  MRAM_REGION_BURN_RECORD                                              4 KB
  *   0x094000  MRAM_REGION_ADCS                                                     4 KB
  *   0x095000  MRAM_REGION_PEROVSKITE                                              32 KB
- *   0x09D000  MRAM_REGION_CAMERA                                                 388 KB
- *   0x0FE000  free, to the end of the chip at 0x100000                             8 KB
+ *   0x09D000  MRAM_REGION_DISPLAY                                                 12 KB
+ *   0x0A0000  MRAM_REGION_ADCS_UPLINK                                              4 KB
+ *   0x0A1000  MRAM_REGION_CAMERA                                                 380 KB, to the end of the chip
  */
 
 #include <stdbool.h>
@@ -35,15 +36,20 @@
 #define MRAM_ADCS_SIZE (0x1000u)
 #define MRAM_PEROVSKITE_ADDRESS (0x095000u)
 #define MRAM_PEROVSKITE_SIZE (0x8000u)
-#define MRAM_CAMERA_ADDRESS (0x09D000u)
-#define MRAM_CAMERA_SIZE (0x61000u)
+#define MRAM_DISPLAY_ADDRESS (0x09D000u)
+#define MRAM_DISPLAY_SIZE (0x3000u) // One 256x64 4-bit image (8 KB) as a record, whose header takes it past 8 KB
+#define MRAM_ADCS_UPLINK_ADDRESS (0x0A0000u)
+#define MRAM_ADCS_UPLINK_SIZE (0x1000u)
+#define MRAM_CAMERA_ADDRESS (0x0A1000u)
+#define MRAM_CAMERA_SIZE (0x5F000u)
 
 typedef enum {
-    MRAM_REGION_BURN_RECORD,    // main.c's burn wait progress
-    MRAM_REGION_ADCS,           // TLE and UTC, see adcs_persist.c
-    MRAM_REGION_PEROVSKITE,     // Sweep ring buffer, see perovskite_task.h
-    MRAM_REGION_CAMERA,         // Last JPEG from capture_mram(), see arducam_driver.h
-    MRAM_REGION_DISPLAY_BITMAP, // Last uplinked display bitmap
+    MRAM_REGION_BURN_RECORD, // main.c's burn wait progress
+    MRAM_REGION_ADCS,        // TLE and UTC, see adcs_persist.c
+    MRAM_REGION_PEROVSKITE,  // Sweep ring buffer, see perovskite_task.h
+    MRAM_REGION_CAMERA,      // Last JPEG from capture_mram(), see arducam_driver.h
+    MRAM_REGION_DISPLAY,     // The stored display image, see display_task.h
+    MRAM_REGION_ADCS_UPLINK, // Uplinked ADCS data too big for a command, see uplink_parse.h
     MRAM_REGION_COUNT,
 } mram_region_t;
 

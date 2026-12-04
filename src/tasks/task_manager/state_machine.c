@@ -12,6 +12,7 @@
 #include "logging.h"
 #include "tasks/adcs/adcs_task.h"
 #include "telemetry/telemetry.h"
+#include "utc.h"
 
 // Whether state_machine_init() has run; no transition is taken before then
 static bool state_machine_initialised = false;
@@ -153,6 +154,7 @@ static void copy_input(input_update_t update, const input_t *const p_new_values)
             break;
         case OVERRIDE_TAKE_PHOTO_UPDATE:
             inputs.override_take_photo = p_new_values->override_take_photo;
+            inputs.override_photo_time = p_new_values->override_photo_time;
             break;
         case POWER_STATE_OVERRIDE_UPDATE:
             inputs.power_state_override = p_new_values->power_state_override;
@@ -215,6 +217,8 @@ void state_machine_check_transition(void) {
 
     // Inputs the task manager knows itself are filled in here rather than sent as updates
     inputs.current_tick = xTaskGetTickCount();
+    inputs.utc_valid = utc_get(&inputs.current_utc) == SUCCESS;
+    telemetry_update_state_inputs(&inputs);
 
     const state_id_t next_state = mission_states[current_state].fetch_next_state(&inputs);
     if (next_state >= NUM_STATES) {

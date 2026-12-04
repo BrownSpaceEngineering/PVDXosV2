@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "at86rf215.h"
+#include "at86rf215_helpers.h"
 #include "ccsds.h"
 #include "ccsds/radio_routing.h"
 #include "ccsds/uslp.h"
@@ -14,6 +15,7 @@
 #include "pusp.h"
 #include "regs.h"
 #include "spp.h"
+#include "state_machine.h"
 #include "task_list.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
@@ -26,7 +28,8 @@
 #define AT86_BBC_IRQ_TXFE (1u << 4)
 
 #define AT86_BBC_PC_FCSOK (1u << 5) // BBCn_PC bit 5: FCS of the last received frame is valid
-#define AT86_FCS_LEN 2              // PC.FCST = AT86RF215_FCS_16 in every config
+#define AT86_FCS_LEN 2              // Matters for IEEE mode but not RAW
+#define UHF_FCS_LEN (UHF_PHY_IS_RAW ? 0 : AT86_FCS_LEN)
 
 #define AT86_IRQ GPIO(GPIO_PORTA, 27) // temp
 #define AT86_IRQ_LINE 11
@@ -54,6 +57,10 @@ static uint8_t spp_buffer[RADIO_DOWNLINK_MAX_SIZE];
 // BBC0 IRQs other than TXFE that uhf_take_txfe() read (and so cleared) while polling. uhf_read_irqs() hands them on.
 // DATASHEET(verify): reading an IRQS register clears all of its bits, not just the one being polled (5.3.1, 5.3.2.4)
 static uint8_t pending_bbc_irqs;
+
+// When the last valid frame from the ground ended, for UHF_TURNAROUND_MS. Only meaningful once heard_ground is set
+static TickType_t last_ground_frame;
+static bool heard_ground;
 
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
@@ -138,30 +145,38 @@ static radio_queue_item_t rx_item;
  * doesn't touch the radio state.
  */
 static void uhf_rx_classify(uhf_rx_t *out) {
-    uint8_t pc = 0;
-    if (at86rf215_reg_read_8(&at86_dev, &pc, REG_BBC0_PC) || !(pc & AT86_BBC_PC_FCSOK)) {
-        warning("Radio: dropping frame with bad FCS\n");
-        return;
-    }
+    size_t psdu_len;
+    if (UHF_PHY_IS_RAW) {
+        psdu_len = UHF_RX_FRAME_LEN;
+    } else {
+        uint8_t pc = 0;
+        if (at86rf215_reg_read_8(&at86_dev, &pc, REG_BBC0_PC) || !(pc & AT86_BBC_PC_FCSOK)) {
+            warning("Radio: dropping frame with bad FCS\n");
+            return;
+        }
 
-    uint8_t len_lo = 0;
-    uint8_t len_hi = 0;
-    if (at86rf215_reg_read_8(&at86_dev, &len_lo, REG_BBC0_RXFLL) || at86rf215_reg_read_8(&at86_dev, &len_hi, REG_BBC0_RXFLH)) {
-        warning("Radio: failed to read frame length\n");
-        return;
-    }
+        uint8_t len_lo = 0;
+        uint8_t len_hi = 0;
+        if (at86rf215_reg_read_8(&at86_dev, &len_lo, REG_BBC0_RXFLL) || at86rf215_reg_read_8(&at86_dev, &len_hi, REG_BBC0_RXFLH)) {
+            warning("Radio: failed to read frame length\n");
+            return;
+        }
 
-    size_t psdu_len = ((size_t)(len_hi & 0x07) << 8) | len_lo; // PSDU length includes the FCS
-    if (psdu_len <= AT86_FCS_LEN || psdu_len > AT86RF215_MAX_PDU) {
+        psdu_len = ((size_t)(len_hi & 0x07) << 8) | len_lo; // PSDU length includes the FCS
+    }
+    if (psdu_len <= UHF_FCS_LEN || psdu_len > AT86RF215_MAX_PDU) {
         warning("Radio: dropping frame with a %u byte PSDU\n", psdu_len);
         return;
     }
 
-    size_t sz = psdu_len - AT86_FCS_LEN;
+    size_t sz = psdu_len - UHF_FCS_LEN;
     if (at86rf215_rx_frame(&at86_dev, AT86RF215_RF09, at86_buffer, sz)) {
         warning("Radio: failed to read frame from radio\n");
         return;
     }
+
+    // De-whiten packet before inspecting
+    ccsds_undo_pseudorandomize(at86_buffer, sz);
 
     // Both views point into at86_buffer, so everything needed is copied out before returning
     uslp_transfer_frame_view_t tframe_view;
@@ -253,9 +268,50 @@ static void uhf_rx_classify(uhf_rx_t *out) {
     }
 }
 
+bool pusp_notif_power_override(uint8_t notifs, power_override_t *mode) {
+    switch (notifs & PUSP_NOTIF_POWER_MASK) {
+        case PUSP_NOTIF_POWER_FORCE_LOW:
+            *mode = FORCE_LOW;
+            return true;
+        case PUSP_NOTIF_POWER_AUTO:
+            *mode = AUTO;
+            return true;
+        case PUSP_NOTIF_POWER_FORCE_HIGH:
+            *mode = FORCE_HIGH;
+            return true;
+        default: // PUSP_NOTIF_POWER_NO_CHANGE
+            return false;
+    }
+}
+
+// The state machine input this task sends for the power bits (static: the task manager reads it after the command is
+// sent). Sent again for every directive carrying a FORCE_HIGH, since each one restarts its timer
+static input_update_data_t uhf_power_inputs = {
+    .input_update_bitmask = INPUT_UPDATE_BIT(POWER_STATE_OVERRIDE_UPDATE),
+};
+
+static void uhf_report_power_override(power_override_t mode) {
+    uhf_power_inputs.new_values.power_state_override = mode;
+    // The PUSP tests run before the scheduler (and the task manager) is running
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
+        return;
+    }
+    command_t cmd = get_state_input_update_command(&uhf_power_inputs);
+    const status_t status = enqueue_command(&cmd);
+    if (status != SUCCESS) {
+        warning("Radio: failed to send the power override to the state machine (status %d)\n", status);
+    }
+}
+
 bool dispatch_pusp_immediate_cmd(uint8_t notifs) {
     if (notifs & ~PUSP_NOTIF_KNOWN) {
         warning("Radio: ignoring unknown PUSP notification bits 0x%x\n", notifs & ~PUSP_NOTIF_KNOWN);
+    }
+
+    // Before the transmit flags, which return early when they don't change anything
+    power_override_t power_mode;
+    if (pusp_notif_power_override(notifs, &power_mode)) {
+        uhf_report_power_override(power_mode);
     }
 
     const bool disable = (notifs & PUSP_NOTIF_DISABLE_TX) != 0;
@@ -282,6 +338,21 @@ bool dispatch_pusp_immediate_cmd(uint8_t notifs) {
     return true;
 }
 
+// Set by uhf_request_transmit() from another task, applied by the UHF task
+static volatile uint8_t tx_request_notifs;
+
+void uhf_request_transmit(bool enable) {
+    tx_request_notifs = enable ? PUSP_NOTIF_ENABLE_TX : PUSP_NOTIF_DISABLE_TX;
+    if (p_uhf_radio_task->handle != NULL) {
+        xTaskNotify(p_uhf_radio_task->handle, UHF_EVENT_TX_REQUEST, eSetBits);
+    }
+}
+
+void uhf_apply_transmit_request(void) {
+    info("Radio: transmit %s requested by uplink command\n", tx_request_notifs == PUSP_NOTIF_ENABLE_TX ? "on" : "off");
+    dispatch_pusp_immediate_cmd(tx_request_notifs);
+}
+
 bool uhf_tx_is_enabled(void) {
     return uhf_tx_enabled;
 }
@@ -295,11 +366,14 @@ uhf_rx_t uhf_rx_poll(uhf_ctx_t *ctx, uint32_t events) {
         return rx;
     }
 
+    const TickType_t received = xTaskGetTickCount();
     uhf_rx_classify(&rx);
     uhf_go_rx(); // RXFE leaves the radio in TXPREP, whether or not the frame was any good
 
     if (rx.kind != UHF_RX_NONE) {
         ctx->last_rx = xTaskGetTickCount();
+        last_ground_frame = received;
+        heard_ground = true;
     }
     return rx;
 }
@@ -320,6 +394,7 @@ bool uhf_tx_process() {
                                      RADIO_SDU_ID, USLP_QOS_EXPEDITED)) {
             warning("USLP: failed to prepare frame\n");
         } else {
+            ccsds_pseudorandomize(at86_buffer, frame_sz);
             uhf_send_frame_blocking(at86_buffer, frame_sz, "downlink frame");
         }
     }
@@ -334,7 +409,14 @@ bool uhf_tx_process() {
  * \return 0 on success or negative error code
  */
 int uhf_go_rx() {
-    int ret = at86rf215_set_cmd(&at86_dev, AT86RF215_CMD_RF_RX, AT86RF215_RF09);
+    // Turn off PA control pin
+    int ret = at86rf215_reg_write_8(&at86_dev, AT86_PADFE_RX, REG_RF09_PADFE);
+    if (ret) {
+        warning("Radio: failed to set FEMODE0 (%d)\n", ret);
+        return ret;
+    }
+
+    ret = at86rf215_set_cmd(&at86_dev, AT86RF215_CMD_RF_RX, AT86RF215_RF09);
     if (ret) {
         warning("Radio: failed to request RX (%d)\n", ret);
         return ret;
@@ -393,7 +475,7 @@ int at86_check_health(struct at86rf215 *h, at86_health_t *health) {
  * SELN on every call.
  */
 static int at86_write_tx_buffer(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
-    static const uint8_t fcs_pad[AT86_FCS_LEN] = {0};
+    static const uint8_t fcs_pad[AT86_FCS_LEN] = {0}; // Not sent in RAW mode
     uint8_t cmd[2] = {(REG_BBC0_FBTXS >> 8) | 0x80, REG_BBC0_FBTXS & 0xFF};
     struct spi_xfer xfer = {.txbuf = cmd, .rxbuf = NULL, .size = sizeof(cmd)};
 
@@ -405,7 +487,7 @@ static int at86_write_tx_buffer(struct at86rf215 *h, const uint8_t *buf, size_t 
         xfer.size = sz;
         sent = spi_m_sync_transfer(&SPI_UHF, &xfer);
     }
-    if (sent == (int32_t)xfer.size) {
+    if (UHF_FCS_LEN > 0 && sent == (int32_t)xfer.size) {
         xfer.txbuf = (uint8_t *)fcs_pad; // Add padding for fcs, gets replaced by chip on send
         xfer.size = sizeof(fcs_pad);
         sent = spi_m_sync_transfer(&SPI_UHF, &xfer);
@@ -427,7 +509,7 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
         return -AT86RF215_INVAL_PARAM;
     }
 
-    if (sz + AT86_FCS_LEN > AT86RF215_MAX_PDU) {
+    if (sz + UHF_FCS_LEN > AT86RF215_MAX_PDU) {
         return -AT86RF215_INVAL_PARAM;
     }
 
@@ -448,7 +530,7 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
         return -AT86RF215_INVAL_CONF;
     }
 
-    size_t psdu_len = sz + AT86_FCS_LEN; // PSDU len includes FCS
+    size_t psdu_len = sz + UHF_FCS_LEN; // PSDU len includes FCS (none in RAW mode)
     ret = at86rf215_reg_write_8(h, psdu_len & 0xFF, REG_BBC0_TXFLL);
     if (ret) {
         return ret;
@@ -463,6 +545,12 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
         return ret;
     }
 
+    // Set PA pin high
+    ret = at86rf215_reg_write_8(h, AT86_PADFE_TX, REG_RF09_PADFE);
+    if (ret) {
+        return ret;
+    }
+
     // Data are in the buffer. Issue the TX cmd to send them
     return at86rf215_set_cmd(h, AT86RF215_CMD_RF_TX, radio);
 }
@@ -471,13 +559,10 @@ int at86_send_frame(struct at86rf215 *h, const uint8_t *buf, size_t sz) {
  * PVDX-specific settings for PVDX
  */
 int at86_init_pvdx(struct at86rf215 *radio) {
-    // TODO(hardware): which front-end mode RF09 needs depends on how the board's PA/LNA switch is wired. The burn sequence's
-    // copy (at86_pvdx.c) uses FEMODE0, switches PADFE by hand between TX and RX, and clears AUXS.EXTLNABYP; this does none
-    // of that. Decide on hardware
     // TODO(hardware): xo_fs/xo_trim are untrimmed, so the carrier may be off frequency until they're measured
     radio->clko_os = AT86RF215_RF_CLKO_OFF;
     radio->clk_drv = AT86RF215_RF_DRVCLKO2;
-    radio->rf_femode_09 = AT86RF215_RF_FEMODE1;
+    radio->rf_femode_09 = AT86_FEMODE_RX; // Default mode is RX
     radio->rf_femode_24 = AT86RF215_RF_FEMODE0;
     radio->xo_fs = 0;
     radio->xo_trim = 0;
@@ -560,9 +645,12 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.qpsk.nsfd = AT86RF215_MROQPSK_NSFD_SFD1;
             break;
         case AT86_MR_FSK:
+            // Current config notes:
+            // For compatibility until Charlie fixes GS decoder for K = 4 viterbi,
+            // FEC is off. Data whitening is also off but we just do it in software.
             bb_conf.pt = AT86RF215_BB_MRFSK;
             bb_conf.fcst = AT86RF215_FCS_16;
-            bb_conf.txafcs = 1;
+            bb_conf.txafcs = 0;
             bb_conf.fsk.mord = AT86RF215_2FSK;
             bb_conf.fsk.midx = AT86RF215_MIDX_1;
             bb_conf.fsk.midxs = AT86RF215_MIDXS_88;
@@ -573,11 +661,13 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.fsk.fecs = AT86RF215_FSK_FEC_RSC;
             bb_conf.fsk.fecie = 0;
             bb_conf.fsk.rxo = AT86RF215_FSK_RXO_DISABLED;
-            bb_conf.fsk.sfd32 = 0; // Two 16-bit SFDs, sfd0 (uncoded) and sfd1 (coded)
+            bb_conf.fsk.sfd32 = 0;
             bb_conf.fsk.sfdq = 1;
-            bb_conf.fsk.sfd = 1;
-            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_IEEE;
-            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_IEEE;
+            bb_conf.fsk.sfd = 0; // Transmit with sfd0
+            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.csfd1 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.rawrbit = 1;
+            bb_conf.fsk.fskrrxf = UHF_RX_FRAME_LEN;
             bb_conf.fsk.sfd0 = 0x7209;
             bb_conf.fsk.sfd1 = 0x72F6;
             bb_conf.fsk.sfd_threshold = 8;
@@ -739,7 +829,7 @@ bool uhf_beacon_prepare(void) {
         warning("USLP: failed to prepare beacon frame\n");
         return false;
     }
-
+    ccsds_pseudorandomize(beacon_frame, frame_sz);
     beacon_frame_len = frame_sz;
     return true;
 }
@@ -771,6 +861,7 @@ static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *w
     uhf_go_txprep();
     if (!uhf_wait_txprep(UHF_STATE_TIMEOUT_MS)) {
         warning("Radio: did not reach TXPREP for %s\n", what);
+        telemetry_update_uhf_data(TEL_DEVICE_STATUS_BROKEN);
         return false;
     }
 
@@ -781,6 +872,7 @@ static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *w
     int ret = at86_send_frame(&at86_dev, frame, len);
     if (ret) {
         warning("Radio: failed to send %s (%d)\n", what, ret);
+        telemetry_update_uhf_data(TEL_DEVICE_STATUS_BROKEN);
         return false;
     }
 
@@ -788,8 +880,10 @@ static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *w
     // itself, without a TRXRDY IRQ (5.2.7, 5.3.2.4 IRQS.TXFE)
     if (!uhf_wait_txfe(UHF_TX_TIMEOUT_MS)) {
         warning("Radio: %s not sent within %d ms\n", what, UHF_TX_TIMEOUT_MS);
+        telemetry_update_uhf_data(TEL_DEVICE_STATUS_BROKEN);
         return false;
     }
+    telemetry_update_uhf_data(TEL_DEVICE_STATUS_OK);
     return true;
 }
 
@@ -812,6 +906,17 @@ static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char
     // A radio that failed its check sends nothing; the radio task sets the chip up again once it passes
     if (device_disabled(UHF_ID)) {
         return false;
+    }
+
+    // Every reply to the ground comes through here too. The radio stays in RX while this waits. Before
+    // mtq_quiet_begin(), so the magnetorquers aren't held off for the wait as well
+    if (heard_ground) {
+        const TickType_t since = xTaskGetTickCount() - last_ground_frame;
+        if (since < pdMS_TO_TICKS(UHF_TURNAROUND_MS)) {
+            vTaskDelay(pdMS_TO_TICKS(UHF_TURNAROUND_MS) - since);
+        } else {
+            heard_ground = false; // So that a much later tick wraparound can't look like a recent frame
+        }
     }
 
     mtq_quiet_begin();
@@ -882,6 +987,7 @@ bool uhf_transmit_pusp(pusp_directive_t dir) {
                                  SPP_VERSION_NUMBER, RADIO_SDU_ID, USLP_QOS_EXPEDITED)) {
         warning("USLP: failed to prepare PUSP frame\n");
     } else {
+        ccsds_pseudorandomize(at86_buffer, frame_sz);
         sent = uhf_send_frame_blocking(at86_buffer, frame_sz, "PUSP directive");
         if (sent) {
             debug("Radio: sent PUSP directive %u\n", dir);

@@ -1,7 +1,7 @@
 /**
  * states.h
  *
- * Describes the states, inputs, and transitions of the PVDX state machine. 
+ * Describes the states, inputs, and transitions of the PVDX state machine.
  *
  * Created: October 9, 2026
  * Authors: Aanya K Agrawal, Thomas Ha
@@ -29,11 +29,20 @@ typedef enum { // preliminary contents; still under discussion
     NUM_STATES
 } state_id_t;
 
+// The ground's power override, set by the PUSP power bits (PUSP_NOTIF_POWER_*) or the SET_PWR_MODE uplink command, whose
+// u16 takes these values. AUTO goes to low power on the battery level alone; FORCE_LOW stays in low power whatever the
+// battery; FORCE_HIGH acts as if the battery were fine, so that a pass can be attempted with it low. Not saved: a reset
+// goes back to AUTO
 typedef enum {
-	AUTO, 
-	FORCE_LOW,
-	FORCE_HIGH
+    AUTO = 0, // also what inputs start as
+    FORCE_LOW = 1,
+    FORCE_HIGH = 2,
+    NUM_POWER_OVERRIDES, // not an override
 } power_override_t;
+
+// How long a FORCE_HIGH lasts, from the last time the ground sent it, before the task manager goes back to AUTO. In
+// seconds rather than ms so that pdMS_TO_TICKS can't overflow if it's raised
+#define POWER_FORCE_HIGH_DURATION_S (60u * 60u) // 1 hour
 
 typedef struct { // preliminary contents; still under discussion
     bool in_sunlight;
@@ -47,14 +56,22 @@ typedef struct { // preliminary contents; still under discussion
     bool perovskite_data_ready_for_downlink;
     // Filled in by the task manager itself; never sent as an input update
     TickType_t current_tick;
+    uint32_t current_utc; // Unix time, valid if utc_valid (see utc_get())
+    bool utc_valid;
     TickType_t last_transition_tick; // when the current state was entered
-    TickType_t last_reflash_tick; // exception: set by reflash_on_enter through LAST_REFLASH_TICK_UPDATE
-    bool sband_pass_pending; // this does not guarantee a transition to STATE_SBAND_PASS
-    bool uhf_pass_pending;
+    TickType_t last_reflash_tick;    // exception: set by reflash_on_enter through LAST_REFLASH_TICK_UPDATE
+    // Set by the UHF task while the ground has a pass open, from the pass type on its SYN (PUSP_NOTIF_SBAND_PASS). At most
+    // one is set. CFDP only runs in STATE_UHF_PASS and STATE_SBAND_PASS
+    bool sband_pass_pending; // UHF + S-band pass: every CFDP PDU goes down on S-band
+    bool uhf_pass_pending;   // UHF-only pass
     bool reflash_in_progress;
     bool safe_to_disable_radio; // any time this is set to true, the radio should assume it might be disabled
+    // TAKE_PHOTO uplinked (sent once the pass ends): take a picture at override_photo_time. Cleared by the display task
+    // once the photo is taken
     bool override_take_photo;
-    power_override_t power_state_override; 
+    uint32_t override_photo_time; // Unix time to take it at, 0 for as soon as possible
+    // Exception: the task manager turns FORCE_HIGH back into AUTO itself after POWER_FORCE_HIGH_DURATION_S
+    power_override_t power_state_override;
 } input_t;
 
 typedef enum { // preliminary contents; still under discussion
@@ -72,18 +89,18 @@ typedef enum { // preliminary contents; still under discussion
     REFLASH_PROGRESS_UPDATE,
     LAST_REFLASH_TICK_UPDATE, // sent by reflash_on_enter
     SAFE_DISABLE_RADIO_UPDATE,
-    OVERRIDE_TAKE_PHOTO_UPDATE, 
+    OVERRIDE_TAKE_PHOTO_UPDATE, // override_take_photo and override_photo_time
     POWER_STATE_OVERRIDE_UPDATE,
     NUM_INPUT_UPDATE_OPTIONS
 } input_update_t;
 
 struct input_update_data {
-	uint32_t input_update_bitmask; // bitmask of input_update_t 
-	input_t new_values;
+    uint32_t input_update_bitmask; // bitmask of input_update_t
+    input_t new_values;
 };
 
 // cursed transition_checker_t function pointer
-typedef state_id_t (*transition_checker_t)(const input_t* const input);
+typedef state_id_t (*transition_checker_t)(const input_t *const input);
 
 // Runs once, in the task manager, each time a state is entered, after its task list has been applied.
 // Must be short and non-blocking, and must not cause a transition itself: to change an input, send an
@@ -91,9 +108,9 @@ typedef state_id_t (*transition_checker_t)(const input_t* const input);
 typedef void (*entry_action_t)(state_id_t previous_state, const input_t *const input);
 
 typedef struct {
-	pvdx_task_t *enabled_tasks[MAX_ENABLED_TASKS];
-	transition_checker_t fetch_next_state;
-	entry_action_t on_enter; // NULL if the state has no entry action
+    pvdx_task_t *enabled_tasks[MAX_ENABLED_TASKS];
+    transition_checker_t fetch_next_state;
+    entry_action_t on_enter; // NULL if the state has no entry action
 } state_t;
 
 // Filled in by init_states(); read-only after that
