@@ -48,6 +48,13 @@ cosmic_monkey_task_arguments_t cm_args = {0};
 // How often the burn wait saves its progress to MRAM, so a reboot resumes the wait instead of restarting it
 #define BURN_RECORD_SAVE_PERIOD_S 60u
 
+// After BURN_WAIT_MINUTES, the burn also waits for the lowest battery pack to reach BURN_MIN_SOC_PCT, so that it never
+// draws from a drained pack. It waits at most BURN_MAX_CHARGE_WAIT_MINUTES, the whole of it if no fuel gauge answers,
+// and then burns anyway, since never deploying would end the mission.
+// TODO(blocked on power team): the charge the burn needs, and the longest the packs could take to reach it
+#define BURN_MIN_SOC_PCT             50.0f
+#define BURN_MAX_CHARGE_WAIT_MINUTES (24u * 60u)
+
 
 __attribute__((unused)) static const char *mram_state_name(uint8_t state) { // Unused when logging compiles out
 
