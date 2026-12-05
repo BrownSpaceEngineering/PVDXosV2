@@ -379,6 +379,28 @@ command_t get_adcs_set_utc_command(const uint32_t unix_time) {
     };
 }
 
+/*
+ * TODO(uplink format not decided): adcs-c already has setters the ground can't reach yet:
+ *   - body_set_sensor_maps(mag_codes, gyro_codes): a sensor found mounted / wired the wrong way after launch
+ *   - body_set_coil_config(sign, enabled): a reversed or dead magnetorquer
+ *   - "B-dot override for ~1 h" (B-dot only, then back to the commanded mode) and "dipole off for ~1 h" (coils off)
+ * The wire format isn't decided (uplink_parse.h's ADCS_UPDATE_PARAMS comment; the radio-task branch has its own 40-byte
+ * ADCS_UPDATE_PARAMS with 3 rotation bytes and a flags byte, which can't hold both 3-axis maps), so none of this is
+ * parsed here yet. What each one needs, whatever the format:
+ *   1. parse and validate (body_set_sensor_maps() validates and returns false on a bad map; reject the command then)
+ *   2. persist the maps and coil config to MRAM (a new CRC'd record in MRAM_REGION_ADCS next to the TLE and UTC ones,
+ *      see adcs_persist.c), but NOT the timed overrides: a reboot ending an override is the safe default
+ *   3. RE-APPLY them after EVERY body_reset(): body_reset() restores the as-built maps and +1 / all-enabled coils, so
+ *      a stored configuration has to be loaded and set again right after it in adcs_main.c, before the first body()
+ *   4. report them: the beacon already carries what adcs-c is using (coil_config, mag_map, gyro_map in
+ *      tel_adcs_data_t), so the ground can check a command took effect
+ * Proposed minimal encoding, for the team to review (big-endian like the rest of the uplink):
+ *   SET_ADCS_CONFIG, 8 bytes: u8 apply mask (bit 0 mag map, bit 1 gyro map, bit 2 coil config, bits 3-7 must be 0),
+ *     int8[3] mag map, int8[3] gyro map (+-1/+-2/+-3 = +- sensor x/y/z, as body_set_sensor_maps()), u8 coil config
+ *     (same bits as TEL_ADCS_COIL_*: bits 0-2 enabled, bits 3-5 reversed, so the beacon byte can be sent back as is)
+ *   ADCS_OVERRIDE, 3 bytes: u8 kind (0 cancel, 1 B-dot only, 2 dipole off), u16 duration in minutes (capped, e.g.
+ *     at 24 h). Kept in RAM only, timed against the tick count, not UTC, so a clock correction can't extend it
+ */
 void exec_command_adcs(command_t *const p_cmd) {
     if (p_cmd->target != p_adcs_task) {
         fatal("adcs: command target is not adcs! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
