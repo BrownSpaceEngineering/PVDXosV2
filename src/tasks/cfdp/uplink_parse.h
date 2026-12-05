@@ -108,4 +108,17 @@ typedef struct {
  */
 bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len);
 
+// Data size of an ADCS_UPDATE_PARAMS command (the fields of uplink_adcs_parameters_t on the wire)
+#define UPLINK_ADCS_PARAMETERS_SIZE (8 + 4 * 7)
+
+/**
+ * Decodes the data of an ADCS_UPDATE_PARAMS command (big-endian, UPLINK_ADCS_PARAMETERS_SIZE bytes). This is the only
+ * place that knows its byte layout: uplink_packet_parse() uses it, and so does the ADCS task when it runs the command
+ * from the uplink buffer it holds a reference to.
+ *
+ * \param data - the command's data (uplink_parsed_cmd_t.data); must be UPLINK_ADCS_PARAMETERS_SIZE bytes
+ * \param out - decoded parameters
+ */
+void uplink_decode_adcs_parameters(const uint8_t *data, uplink_adcs_parameters_t *out);
+
 #endif // UPLINK_PARSE_H

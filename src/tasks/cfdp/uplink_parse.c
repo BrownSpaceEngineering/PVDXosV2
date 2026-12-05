@@ -20,7 +20,7 @@ static const uint32_t command_data_sizes[UPLINK_CMD_COUNT] = {
     [SET_KEPLER_COEFF] = 4 * UPLINK_KEPLER_COEFFICIENTS,
     [SET_UNIX_TIME] = 4,
     [SET_ADCS_OP_MODE] = 2,
-    [ADCS_UPDATE_PARAMS] = 8 + 4 * 7, // TODO: will change once the ADCS command format is decided (see uplink_adcs_parameters_t)
+    [ADCS_UPDATE_PARAMS] = UPLINK_ADCS_PARAMETERS_SIZE, // TODO: will change once the ADCS command format is decided (see uplink_adcs_parameters_t)
     [SET_PWR_MODE] = 2,
 };
 
@@ -148,14 +148,7 @@ static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
             }
             break;
         case ADCS_UPDATE_PARAMS:
-            cmd->args.adcs_parameters.epoch_jd = get_double(&data);
-            cmd->args.adcs_parameters.inclination = get_float(&data);
-            cmd->args.adcs_parameters.raan = get_float(&data);
-            cmd->args.adcs_parameters.eccentricity = get_float(&data);
-            cmd->args.adcs_parameters.argument_of_perigee = get_float(&data);
-            cmd->args.adcs_parameters.mean_anomaly = get_float(&data);
-            cmd->args.adcs_parameters.mean_motion = get_float(&data);
-            cmd->args.adcs_parameters.bstar = get_float(&data);
+            uplink_decode_adcs_parameters(cmd->data, &cmd->args.adcs_parameters);
             break;
         case SET_PWR_MODE:
             cmd->args.power_mode = get_uint16(&data);
@@ -164,6 +157,18 @@ static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
             return true;
     }
     return false;
+}
+
+void uplink_decode_adcs_parameters(const uint8_t *data, uplink_adcs_parameters_t *out) {
+    uplink_reader_t r = {.buf = data, .size = UPLINK_ADCS_PARAMETERS_SIZE};
+    out->epoch_jd = get_double(&r);
+    out->inclination = get_float(&r);
+    out->raan = get_float(&r);
+    out->eccentricity = get_float(&r);
+    out->argument_of_perigee = get_float(&r);
+    out->mean_anomaly = get_float(&r);
+    out->mean_motion = get_float(&r);
+    out->bstar = get_float(&r);
 }
 
 bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len) {

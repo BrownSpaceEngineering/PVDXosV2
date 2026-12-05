@@ -261,25 +261,6 @@ static status_t set_ground_time(const uint32_t unix_time) {
     return SUCCESS;
 }
 
-// Uplinked command data is big-endian (see uplink_parse.c); uplink_packet_parse() already checked its size
-static uint32_t read_be_u32(const uint8_t *const p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
-}
-
-static float read_be_float(const uint8_t *const p) {
-    const uint32_t bits = read_be_u32(p);
-    float value;
-    memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
-static double read_be_double(const uint8_t *const p) {
-    const uint64_t bits = ((uint64_t)read_be_u32(p) << 32) | read_be_u32(p + 4);
-    double value;
-    memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
 // The data of a CMD_DATA_UPLINK command, or NULL if it isn't one
 static const uint8_t *uplink_data(const command_t *const p_cmd) {
     if (p_cmd->data_type != CMD_DATA_UPLINK || p_cmd->data.uplink_cmd.header == NULL) {
@@ -288,31 +269,15 @@ static const uint8_t *uplink_data(const command_t *const p_cmd) {
     return (const uint8_t *)p_cmd->data.uplink_cmd.header->buff + p_cmd->data.uplink_cmd.buff_offset;
 }
 
-// SET_UNIX_TIME comes from two places: the UHF task, with the timestamp of every ground station packet
-// (CMD_DATA_TIMESTAMP), and the SET_UNIX_TIME uplink command (CMD_DATA_UPLINK, u32)
-static status_t exec_set_unix_time(const command_t *const p_cmd) {
-    if (p_cmd->data_type == CMD_DATA_TIMESTAMP) {
-        return set_ground_time(p_cmd->data.timestamp);
-    }
-    const uint8_t *const data = uplink_data(p_cmd);
-    return data != NULL ? set_ground_time(read_be_u32(data)) : ERROR_BAD_ARGS;
-}
-
-// ADCS_UPDATE_PARAMS: a TLE (uplink_adcs_parameters_t, in the order uplink_parse.c reads it)
+// ADCS_UPDATE_PARAMS: a TLE, decoded from the uplink buffer by uplink_parse.c (the one place that knows its layout).
+// offer_tle() checks it; adcs_persist saves it only once body() has accepted it, so a bad TLE is never saved.
 static status_t exec_update_params(const command_t *const p_cmd) {
     const uint8_t *const data = uplink_data(p_cmd);
     if (data == NULL) {
         return ERROR_BAD_ARGS;
     }
     uplink_adcs_parameters_t params;
-    params.epoch_jd = read_be_double(data);
-    params.inclination = read_be_float(data + 8);
-    params.raan = read_be_float(data + 12);
-    params.eccentricity = read_be_float(data + 16);
-    params.argument_of_perigee = read_be_float(data + 20);
-    params.mean_anomaly = read_be_float(data + 24);
-    params.mean_motion = read_be_float(data + 28);
-    params.bstar = read_be_float(data + 32);
+    uplink_decode_adcs_parameters(data, &params);
     adcs_tle_t tle;
     adcs_tle_from_uplink(&params, &tle);
     return offer_tle(&tle);
@@ -322,23 +287,6 @@ static void set_mode(const adcs_mode_t mode) {
     adcs_mode = mode;
     body_set_detumble_only(mode == ADCS_MODE_DETUMBLE_ONLY);
     info("adcs: mode set to %s\n", mode == ADCS_MODE_DETUMBLE_ONLY ? "detumble only" : "do point");
-}
-
-// SET_ADCS_OP_MODE: a tel_adcs_opmode_t (u16); uplink_parse.c already rejected values out of range
-static status_t exec_set_op_mode(const command_t *const p_cmd) {
-    const uint8_t *const data = uplink_data(p_cmd);
-    if (data == NULL) {
-        return ERROR_BAD_ARGS;
-    }
-    const uint16_t mode = (uint16_t)((data[0] << 8) | data[1]);
-    if (mode == TEL_ADCS_OPMODE_POINT) {
-        set_mode(ADCS_MODE_DO_POINT);
-    } else if (mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY) {
-        set_mode(ADCS_MODE_DETUMBLE_ONLY);
-    } else {
-        return ERROR_BAD_ARGS;
-    }
-    return SUCCESS;
 }
 
 command_t get_adcs_do_point_command(void) {
@@ -419,21 +367,21 @@ void exec_command_adcs(command_t *const p_cmd) {
             p_cmd->result = offer_tle(p_cmd->data.adcs_tle);
             break;
         case OPERATION_ADCS_SET_UTC:
+            // Ground time only: the UHF task (timestamp of every ground station packet) and the SET_UNIX_TIME uplink
+            // (uplink_commands.c) send this. It makes the clock trusted (time_from_ground), so nothing else may send it
+            // (the PLANT_SIM mock does, standing in for the ground)
             p_cmd->result = set_ground_time(p_cmd->data.unix_time);
             break;
-        // Ground commands. Uplinked ones (CMD_DATA_UPLINK) hold a reference to their CFDP buffer, released here
-        case OPERATION_SET_UNIX_TIME:
-            p_cmd->result = exec_set_unix_time(p_cmd);
-            break;
         case OPERATION_ADCS_UPDATE_PARAMS:
+            // An uplinked TLE (CMD_DATA_UPLINK): holds a reference to its uplink buffer, released below
             p_cmd->result = exec_update_params(p_cmd);
             break;
+        case OPERATION_SET_UNIX_TIME:
         case OPERATION_SET_ADCS_OP_MODE:
-            p_cmd->result = exec_set_op_mode(p_cmd);
-            break;
         case OPERATION_SET_KEPLER_COEFF:
-            // body() propagates a TLE with SGP4 and has no use for Kepler coefficients; ignored rather than fatal
-            warning("adcs: SET_KEPLER_COEFF is not used, ignored\n");
+            // No longer sent to ADCS (uplink_commands.c turns the first two into ADCS_SET_UTC / ADCS_DO_POINT /
+            // ADCS_DETUMBLE_ONLY and drops Kepler). A ground command must never reboot the satellite, so not fatal
+            warning("adcs: operation %d is not sent to ADCS any more, ignored\n", p_cmd->operation);
             p_cmd->result = ERROR_BAD_ARGS;
             break;
         default:
