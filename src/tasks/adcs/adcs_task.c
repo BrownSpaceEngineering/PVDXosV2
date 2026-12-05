@@ -29,6 +29,7 @@
 #include "state_machine.h"
 #include "task_list.h"
 #include "tasks/adcs/adcs_persist.h"
+#include "tasks/cfdp/uplink_commands.h"
 #include "tasks/fuel_gauge/fuel_gauge_task.h"
 #include "utc.h"
 
@@ -74,6 +75,11 @@ static bool in_sunlight = false; // debounced; starts out matching the task mana
 static uint8_t sunlight_disagree_steps = 0;
 
 static uint32_t last_utc_save_time = 0;
+
+// Whether the clock has been set from the ground (or by an explicit set-UTC command) since this boot. RAM only, so it
+// is false after every reboot: the UTC restored from MRAM is behind by however long the satellite was off, so it is
+// kept for the TLE age check but body() isn't told the time is valid (B-dot only) until the ground sends the time.
+static bool time_from_ground = false;
 
 static adcs_tle_t pending_tle; // a TLE waiting for body() to look at it; only valid if tle_pending is set
 static bool tle_pending = false;
@@ -188,6 +194,107 @@ void adcs_save_state(void) {
 
 /* ---------- COMMANDS ---------- */
 
+// Sets the clock from a trusted source (ground time) and saves it, so a reboot can restore it as an estimate
+static status_t set_ground_time(const uint32_t unix_time) {
+    const status_t result = utc_set(unix_time);
+    if (result != SUCCESS) {
+        warning("adcs: rejected UTC %lu\n", (unsigned long)unix_time);
+        return result;
+    }
+    // Every ground station packet carries the time, so only save on the first one this boot or a real correction
+    // (adcs_save_state() keeps the saved UTC fresh otherwise)
+    const uint32_t since_save = unix_time > last_utc_save_time ? unix_time - last_utc_save_time : last_utc_save_time - unix_time;
+    if (!time_from_ground || since_save >= ADCS_UTC_SAVE_PERIOD_S) {
+        adcs_persist_save_utc(unix_time);
+        last_utc_save_time = unix_time;
+    }
+    if (!time_from_ground) {
+        info("adcs: time set from the ground (%lu)\n", (unsigned long)unix_time);
+    }
+    time_from_ground = true;
+    return SUCCESS;
+}
+
+// Uplinked command data is big-endian (see uplink_parse.c); uplink_packet_parse() already checked its size
+static uint32_t read_be_u32(const uint8_t *const p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static float read_be_float(const uint8_t *const p) {
+    const uint32_t bits = read_be_u32(p);
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static double read_be_double(const uint8_t *const p) {
+    const uint64_t bits = ((uint64_t)read_be_u32(p) << 32) | read_be_u32(p + 4);
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// The data of a CMD_DATA_UPLINK command, or NULL if it isn't one
+static const uint8_t *uplink_data(const command_t *const p_cmd) {
+    if (p_cmd->data_type != CMD_DATA_UPLINK || p_cmd->data.uplink_cmd.header == NULL) {
+        return NULL;
+    }
+    return (const uint8_t *)p_cmd->data.uplink_cmd.header->buff + p_cmd->data.uplink_cmd.buff_offset;
+}
+
+// SET_UNIX_TIME comes from two places: the UHF task, with the timestamp of every ground station packet
+// (CMD_DATA_TIMESTAMP), and the SET_UNIX_TIME uplink command (CMD_DATA_UPLINK, u32)
+static status_t exec_set_unix_time(const command_t *const p_cmd) {
+    if (p_cmd->data_type == CMD_DATA_TIMESTAMP) {
+        return set_ground_time(p_cmd->data.timestamp);
+    }
+    const uint8_t *const data = uplink_data(p_cmd);
+    return data != NULL ? set_ground_time(read_be_u32(data)) : ERROR_BAD_ARGS;
+}
+
+// ADCS_UPDATE_PARAMS: a TLE (uplink_adcs_parameters_t, in the order uplink_parse.c reads it)
+static status_t exec_update_params(const command_t *const p_cmd) {
+    const uint8_t *const data = uplink_data(p_cmd);
+    if (data == NULL) {
+        return ERROR_BAD_ARGS;
+    }
+    uplink_adcs_parameters_t params;
+    params.epoch_jd = read_be_double(data);
+    params.inclination = read_be_float(data + 8);
+    params.raan = read_be_float(data + 12);
+    params.eccentricity = read_be_float(data + 16);
+    params.argument_of_perigee = read_be_float(data + 20);
+    params.mean_anomaly = read_be_float(data + 24);
+    params.mean_motion = read_be_float(data + 28);
+    params.bstar = read_be_float(data + 32);
+    adcs_tle_t tle;
+    adcs_tle_from_uplink(&params, &tle);
+    return offer_tle(&tle);
+}
+
+static void set_mode(const adcs_mode_t mode) {
+    adcs_mode = mode;
+    body_set_detumble_only(mode == ADCS_MODE_DETUMBLE_ONLY);
+    info("adcs: mode set to %s\n", mode == ADCS_MODE_DETUMBLE_ONLY ? "detumble only" : "do point");
+}
+
+// SET_ADCS_OP_MODE: a tel_adcs_opmode_t (u16); uplink_parse.c already rejected values out of range
+static status_t exec_set_op_mode(const command_t *const p_cmd) {
+    const uint8_t *const data = uplink_data(p_cmd);
+    if (data == NULL) {
+        return ERROR_BAD_ARGS;
+    }
+    const uint16_t mode = (uint16_t)((data[0] << 8) | data[1]);
+    if (mode == TEL_ADCS_OPMODE_POINT) {
+        set_mode(ADCS_MODE_DO_POINT);
+    } else if (mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY) {
+        set_mode(ADCS_MODE_DETUMBLE_ONLY);
+    } else {
+        return ERROR_BAD_ARGS;
+    }
+    return SUCCESS;
+}
+
 command_t get_adcs_do_point_command(void) {
     return (command_t){
         .target = p_adcs_task,
@@ -233,31 +340,40 @@ void exec_command_adcs(command_t *const p_cmd) {
 
     switch (p_cmd->operation) {
         case OPERATION_ADCS_DO_POINT:
-            adcs_mode = ADCS_MODE_DO_POINT;
-            body_set_detumble_only(false);
-            info("adcs: mode set to do point\n");
+            set_mode(ADCS_MODE_DO_POINT);
             p_cmd->result = SUCCESS;
             break;
         case OPERATION_ADCS_DETUMBLE_ONLY:
-            adcs_mode = ADCS_MODE_DETUMBLE_ONLY;
-            body_set_detumble_only(true);
-            info("adcs: mode set to detumble only\n");
+            set_mode(ADCS_MODE_DETUMBLE_ONLY);
             p_cmd->result = SUCCESS;
             break;
         case OPERATION_ADCS_SET_TLE:
             p_cmd->result = offer_tle(p_cmd->data.adcs_tle);
             break;
         case OPERATION_ADCS_SET_UTC:
-            p_cmd->result = utc_set(p_cmd->data.unix_time);
-            if (p_cmd->result == SUCCESS) {
-                info("adcs: UTC set to %lu\n", (unsigned long)p_cmd->data.unix_time);
-                adcs_persist_save_utc(p_cmd->data.unix_time);
-                last_utc_save_time = p_cmd->data.unix_time;
-            }
+            p_cmd->result = set_ground_time(p_cmd->data.unix_time);
+            break;
+        // Ground commands. Uplinked ones (CMD_DATA_UPLINK) hold a reference to their CFDP buffer, released here
+        case OPERATION_SET_UNIX_TIME:
+            p_cmd->result = exec_set_unix_time(p_cmd);
+            break;
+        case OPERATION_ADCS_UPDATE_PARAMS:
+            p_cmd->result = exec_update_params(p_cmd);
+            break;
+        case OPERATION_SET_ADCS_OP_MODE:
+            p_cmd->result = exec_set_op_mode(p_cmd);
+            break;
+        case OPERATION_SET_KEPLER_COEFF:
+            // body() propagates a TLE with SGP4 and has no use for Kepler coefficients; ignored rather than fatal
+            warning("adcs: SET_KEPLER_COEFF is not used, ignored\n");
+            p_cmd->result = ERROR_BAD_ARGS;
             break;
         default:
             fatal("adcs: Invalid operation! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
             break;
+    }
+    if (p_cmd->data_type == CMD_DATA_UPLINK) {
+        uplink_cmd_release(&p_cmd->data.uplink_cmd);
     }
 }
 
@@ -271,7 +387,8 @@ void adcs_compute_currents(const float *const last_mag, const float *const mag, 
     int unix_time = 0;
     int jd_scalar = 0;
     float jd_frac = 0.0f;
-    const bool time_valid = adcs_get_time(&unix_time, &jd_scalar, &jd_frac) == SUCCESS;
+    // Only ground-set time is trusted (see time_from_ground); a clock restored at boot is not
+    const bool time_valid = time_from_ground && adcs_get_time(&unix_time, &jd_scalar, &jd_frac) == SUCCESS;
 
     // static: the counters struct is a few hundred bytes, and the ADCS task's stack is tight (see adcs_task.h)
     static body_sensor_rejects_t before;
