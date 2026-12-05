@@ -166,6 +166,16 @@ static void serialize_adcs(tel_writer_t *w, const tel_adcs_data_t *adcs) {
     put_uint16(w, adcs->orbit_fail_streak);
     put_uint8(w, adcs->orbit_fail_reason);
     put_uint16(w, adcs->gyro_fail_streak);
+    for (size_t i = 0; i < TEL_ARRAY_LEN(adcs->mag_bias_nT); i++) {
+        put_uint16(w, (uint16_t)adcs->mag_bias_nT[i]); // two's complement
+    }
+    put_uint8(w, adcs->flags2);
+    put_uint8(w, adcs->coil_config);
+    put_bytes(w, adcs->mag_map, sizeof(adcs->mag_map)); // int8: two's complement, one byte each
+    put_bytes(w, adcs->gyro_map, sizeof(adcs->gyro_map));
+    // Reserved for the magnetometer-vs-gyro mismatch reject counter coming in adcs-c (uint16); zeros until then, so
+    // adding it later doesn't move anything after it
+    put_uint16(w, 0);
 }
 
 static void serialize_mram(tel_writer_t *w, const tel_mram_data_t *mram) {
@@ -356,13 +366,18 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
     put_uint32(&w, downlink->sband.last_transmission_timestamp);
     serialize_eps(&w, &downlink->eps);
     serialize_state_machine(&w, &downlink->state_machine);
+    const size_t adcs_start = w.offset;
     serialize_adcs(&w, &downlink->adcs);
+    // The layout table in telemetry.h is what the ground decodes by: a section that no longer matches it is a bug
+    if (adcs_start != TEL_DOWNLINK_OFF_ADCS || w.offset - adcs_start != TEL_DOWNLINK_ADCS_SIZE) {
+        return true;
+    }
     put_uint32s(&w, downlink->command_timestamps, TEL_ARRAY_LEN(downlink->command_timestamps));
     serialize_mram(&w, &downlink->mram);
     serialize_os_errors(&w, &downlink->os_errors);
 
-    if (w.overflow) {
-        return true; // the fields don't fit in TELEMETRY_DOWNLINK_SIZE
+    if (w.overflow || w.offset != TEL_DOWNLINK_USED_SIZE) {
+        return true; // the fields don't fit in TELEMETRY_DOWNLINK_SIZE, or don't match the layout table in telemetry.h
     }
 
     // Spare space at the end of the packet

@@ -892,6 +892,17 @@ void test_telemetry_downlink(void) {
     downlink.adcs.orbit_fail_streak = 0xABCD;
     downlink.adcs.orbit_fail_reason = 4;
     downlink.adcs.gyro_fail_streak = 7;
+    downlink.adcs.mag_bias_nT[0] = 1;
+    downlink.adcs.mag_bias_nT[1] = -2;
+    downlink.adcs.mag_bias_nT[2] = 0x1234;
+    downlink.adcs.flags2 = TEL_ADCS_FLAG2_MAG_BIAS_APPLIED;
+    downlink.adcs.coil_config = TEL_ADCS_COIL_ENABLED_Y | TEL_ADCS_COIL_REVERSED_X | TEL_ADCS_COIL_REVERSED_Y | TEL_ADCS_COIL_REVERSED_Z;
+    downlink.adcs.mag_map[0] = 1;
+    downlink.adcs.mag_map[1] = -2;
+    downlink.adcs.mag_map[2] = 3;
+    downlink.adcs.gyro_map[0] = -3;
+    downlink.adcs.gyro_map[1] = 2;
+    downlink.adcs.gyro_map[2] = -1;
     downlink.command_timestamps[15] = 0xCAFEBABE;
     downlink.mram.status = 0x39;
     downlink.os_errors.error_timestamps[7] = 0x11223344;
@@ -915,6 +926,12 @@ void test_telemetry_downlink(void) {
                                        0x03, 0x01, 0x02,                                           // TLE accepted, rejected, reason
                                        0xAB, 0xCD, 0x04,                                           // orbit fail streak, reason
                                        0x00, 0x07};                                                // gyro fail streak
+    // ADCS calibration and configuration, right after the rejects: hard-iron estimate (3 int16 nT), flags2, coil config,
+    // magnetometer and gyro maps (3 int8 each), then the 2 reserved bytes (16 bytes, ending the ADCS section)
+    uint8_t expected_adcs_config[] = {0x00, 0x01, 0xFF, 0xFE, 0x12, 0x34, // mag bias 1, -2, 0x1234 nT
+                                      0x01, 0x3A,                         // flags2 (bias applied), coil config
+                                      0x01, 0xFE, 0x03, 0xFD, 0x02, 0xFF, // mag map 1 -2 3, gyro map -3 2 -1
+                                      0x00, 0x00};                        // reserved
 
     test_log("telemetry downlink serialize test:\n");
     memset(buf, 0xEE, sizeof(buf)); // nonzero, so we can tell the spare bytes were zeroed
@@ -930,13 +947,18 @@ void test_telemetry_downlink(void) {
                     "downlink last transition time (uint32)\n");
     PVDX_ASSERT_MSG(memcmp(&buf[285], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
     PVDX_ASSERT_MSG(memcmp(&buf[293], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
-    PVDX_ASSERT_MSG(buf[382] == 0xCA && buf[383] == 0xFE && buf[384] == 0xBA && buf[385] == 0xBE,
+    PVDX_ASSERT_MSG(memcmp(&buf[322], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
+    // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
+    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 225 && TEL_DOWNLINK_OFF_COMMANDS == 338 && TEL_DOWNLINK_OFF_MRAM == 402 &&
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 439 && TEL_DOWNLINK_USED_SIZE == 479,
+                    "downlink layout table\n");
+    PVDX_ASSERT_MSG(buf[398] == 0xCA && buf[399] == 0xFE && buf[400] == 0xBA && buf[401] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
-    PVDX_ASSERT_MSG(buf[386] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[459] == 0x11 && buf[460] == 0x22 && buf[461] == 0x33 && buf[462] == 0x44, "downlink last os error timestamp\n");
+    PVDX_ASSERT_MSG(buf[402] == 0x39, "downlink mram status (1 byte)\n");
+    PVDX_ASSERT_MSG(buf[475] == 0x11 && buf[476] == 0x22 && buf[477] == 0x33 && buf[478] == 0x44, "downlink last os error timestamp\n");
 
     bool spare_zeroed = true;
-    for (size_t i = 463; i < TELEMETRY_DOWNLINK_SIZE; i++) {
+    for (size_t i = 479; i < TELEMETRY_DOWNLINK_SIZE; i++) {
         spare_zeroed = spare_zeroed && buf[i] == 0;
     }
     PVDX_ASSERT_MSG(spare_zeroed, "downlink spare bytes zeroed\n");
@@ -957,8 +979,8 @@ void test_telemetry_downlink(void) {
     #define TEL_OFF_EPS 118 // charge, voltage, current, temperature; 4 floats each
     #define TEL_OFF_STATE_HISTORY 182
     #define TEL_OFF_TRANSITION_TIMES 190
-    #define TEL_OFF_COMMANDS 322
-    #define TEL_OFF_MRAM 386 // status, reflash count, reflash timestamps
+    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 338
+    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 402: status, reflash count, reflash timestamps
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {

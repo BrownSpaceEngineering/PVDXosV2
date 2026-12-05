@@ -35,6 +35,7 @@
 
 #define DEG_TO_RAD (3.14159265358979f / 180.0f)
 #define MICROTESLA_TO_TESLA 1e-6f
+#define TESLA_TO_NANOTESLA 1e9f
 #define SECONDS_PER_DAY 86400.0
 #define UNIX_EPOCH_JD 2440587.5
 
@@ -457,7 +458,7 @@ static void handle_read_failure(const device_id_t device, const char *const name
 }
 
 // Commanding a single measurement here means that it only happens while the magnetorquers are off
-static status_t read_magnetometer_single(mag_data_t *const reading) {
+static status_t read_magnetometer_single(mag_raw_reading_t *const raw, mag_data_t *const reading) {
     // The gain is only set once the device check has passed
     if (!check_device(MAGNETOMETER_ID)) {
         return ERROR_NOT_READY;
@@ -469,17 +470,18 @@ static status_t read_magnetometer_single(mag_data_t *const reading) {
     }
 
     os_delay_ms(ADCS_MAG_CONVERSION_MS);
-    result = magnetometer_read(NULL, reading);
+    result = magnetometer_read(raw, reading);
     for (size_t i = 0; result == ERROR_NOT_READY && i < ADCS_MAG_MAX_EXTRA_CHECKS; i++) {
         os_delay_ms(1);
-        result = magnetometer_read(NULL, reading);
+        result = magnetometer_read(raw, reading);
     }
     return result;
 }
 
 status_t adcs_read_magnetometer(float *const mag_tesla) {
+    mag_raw_reading_t raw;
     mag_data_t reading;
-    const status_t result = read_magnetometer_single(&reading);
+    const status_t result = read_magnetometer_single(&raw, &reading);
 
     if (result != SUCCESS) {
         handle_read_failure(MAGNETOMETER_ID, "magnetometer");
@@ -488,6 +490,9 @@ status_t adcs_read_magnetometer(float *const mag_tesla) {
         }
         return result;
     }
+
+    // The beacon's magnetometer fields (raw counts and uT, in the sensor's own axes); a failed read keeps the last good
+    telemetry_update_magnetometer_readings(&raw, &reading);
 
     // Left in the magnetometer's own [U8, U9, U10] axes: body() maps them to the body frame itself (sensor_frames.h)
     mag_tesla[0] = reading.x * MICROTESLA_TO_TESLA;
@@ -526,6 +531,9 @@ status_t adcs_read_photodiodes(float *const photodiodes) {
         memset(photodiodes, 0, NUM_DIODES * sizeof(float));
         return result;
     }
+
+    // The beacon's raw photodiode codes; a failed read keeps the last good ones
+    telemetry_update_photodiode_data(codes);
 
     // TODO(blocked on hardware team): confirm PHD_n is wired to PHOTODIODES[n], and that MIN/MAX_READING are in volts
     for (size_t i = 0; i < NUM_DIODES; i++) {
@@ -577,6 +585,45 @@ void adcs_drive_magnetorquers(const float *const currents) {
 // Saturate instead of wrapping, so a full counter reads as "at least this many"
 static uint16_t sat_u16(unsigned int value) { return value > UINT16_MAX ? UINT16_MAX : (uint16_t)value; }
 static uint8_t sat_u8(unsigned int value) { return value > UINT8_MAX ? UINT8_MAX : (uint8_t)value; }
+// Rounds to the nearest integer and saturates at +-INT16_MAX; NaN is sent as 0
+static int16_t sat_i16(const float value) {
+    if (isnan(value)) {
+        return 0;
+    }
+    if (value >= (float)INT16_MAX) {
+        return INT16_MAX;
+    }
+    if (value <= -(float)INT16_MAX) {
+        return -INT16_MAX;
+    }
+    return (int16_t)lroundf(value);
+}
+
+// The calibration and ground-set configuration adcs-c is actually using (see tel_adcs_data_t for the encodings)
+static void adcs_fill_config(tel_adcs_data_t *const telemetry) {
+    float mag_bias_T[3];
+    if (body_get_mag_bias(mag_bias_T)) {
+        telemetry->flags2 |= TEL_ADCS_FLAG2_MAG_BIAS_APPLIED;
+    }
+    // Sent even while not applied, so the ground can watch the estimate converge
+    for (size_t i = 0; i < 3; i++) {
+        telemetry->mag_bias_nT[i] = sat_i16(mag_bias_T[i] * TESLA_TO_NANOTESLA);
+    }
+
+    float coil_sign[3];
+    bool coil_enabled[3];
+    body_get_coil_config(coil_sign, coil_enabled);
+    for (size_t i = 0; i < 3; i++) {
+        if (coil_enabled[i]) {
+            telemetry->coil_config |= (uint8_t)(TEL_ADCS_COIL_ENABLED_X << i);
+        }
+        if (coil_sign[i] < 0.0f) {
+            telemetry->coil_config |= (uint8_t)(TEL_ADCS_COIL_REVERSED_X << i);
+        }
+    }
+
+    body_get_sensor_maps(telemetry->mag_map, telemetry->gyro_map);
+}
 
 // The compact form of body()'s sensor and input checks (see tel_adcs_data_t)
 static void adcs_fill_rejects(tel_adcs_data_t *const telemetry) {
@@ -628,7 +675,8 @@ void adcs_publish_telemetry(void) {
         memset(telemetry.position, 0, sizeof(telemetry.position));
     }
     body_get_gyro_bias(telemetry.gyro_bias);
-    // TODO(blocked on adcs-c): fill covariance_diag once body.h exposes the filter covariance's diagonal
+    // All zeros while the attitude isn't initialized (TEL_ADCS_FLAG_ATTITUDE_VALID clear), so the return is not needed
+    (void)body_get_covariance_diag(telemetry.covariance_diag);
 
     adcs_tle_t tle;
     if (body_get_tle(tle.mean, &tle.bstar, &tle.epoch_jd)) {
@@ -641,6 +689,10 @@ void adcs_publish_telemetry(void) {
     if (utc_get(&utc) == SUCCESS) {
         telemetry.flags |= TEL_ADCS_FLAG_UTC_VALID;
     }
+    // UTC_VALID alone may be the clock restored from MRAM; body() only trusts it with this set too
+    if (time_from_ground) {
+        telemetry.flags |= TEL_ADCS_FLAG_TIME_FROM_GROUND;
+    }
     if (adcs_mode == ADCS_MODE_DO_POINT && body_is_pointing()) {
         telemetry.flags |= TEL_ADCS_FLAG_POINTING;
     }
@@ -651,6 +703,11 @@ void adcs_publish_telemetry(void) {
     const int filter_resets = body_get_filter_resets();
     telemetry.filter_resets = filter_resets > UINT16_MAX ? UINT16_MAX : (uint16_t)filter_resets;
     adcs_fill_rejects(&telemetry);
+    adcs_fill_config(&telemetry);
+
+    // The beacon's magnetorquer duty: what the driver last applied, after its clamping (0 while the coils are off)
+    const mag_torque_input_t duty = {.x = mtq_get_duty(MTQ_X), .y = mtq_get_duty(MTQ_Y), .z = mtq_get_duty(MTQ_Z)};
+    telemetry_update_magnetorquer_data(&duty);
 
     taskENTER_CRITICAL();
     telemetry_snapshot = telemetry;
