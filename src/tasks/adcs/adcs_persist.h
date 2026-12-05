@@ -33,8 +33,11 @@ bool adcs_persist_load_tle(adcs_tle_t *const tle);
  * \brief Saves the current UTC to MRAM
  *
  * \param unix_time the current UTC, as seconds since the Unix epoch
+ *
+ * \returns bool, whether it was saved. false if MRAM refused the write (it does in STATE_LOW_POWER_IDLE, see
+ * region_address() in mram_map.c) or any chip's write failed (see mram_record_save()), so the caller can try again
  */
-void adcs_persist_save_utc(const uint32_t unix_time);
+bool adcs_persist_save_utc(const uint32_t unix_time);
 
 /**
  * \fn adcs_persist_load_utc

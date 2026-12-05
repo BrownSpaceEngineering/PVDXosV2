@@ -37,8 +37,9 @@ bool adcs_persist_load_tle(adcs_tle_t *const tle) {
     return false;
 }
 
-void adcs_persist_save_utc(const uint32_t unix_time) {
+bool adcs_persist_save_utc(const uint32_t unix_time) {
     (void)unix_time;
+    return true; // nothing to save, so nothing to retry
 }
 
 bool adcs_persist_load_utc(uint32_t *const unix_time) {
@@ -69,9 +70,10 @@ bool adcs_persist_load_tle(adcs_tle_t *const tle) {
     return mram_record_load(MRAM_REGION_ADCS, ADCS_TLE_RECORD_OFFSET, tle, sizeof(*tle));
 }
 
-void adcs_persist_save_utc(const uint32_t unix_time) {
-    ADCS_PERSIST_SKIP_IN_PLANT_SIM();
-    (void)mram_record_save(MRAM_REGION_ADCS, ADCS_UTC_RECORD_OFFSET, &unix_time, sizeof(unix_time));
+bool adcs_persist_save_utc(const uint32_t unix_time) {
+    // Skipping counts as saved: the plant sim must not keep retrying a save it never wants to make
+    ADCS_PERSIST_SKIP_IN_PLANT_SIM(true);
+    return mram_record_save(MRAM_REGION_ADCS, ADCS_UTC_RECORD_OFFSET, &unix_time, sizeof(unix_time));
 }
 
 bool adcs_persist_load_utc(uint32_t *const unix_time) {

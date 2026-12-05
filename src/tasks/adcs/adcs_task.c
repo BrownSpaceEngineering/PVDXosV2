@@ -40,6 +40,10 @@
 
 // How often UTC is saved to MRAM. A reboot loses up to this much time, plus however long the reboot takes.
 #define ADCS_UTC_SAVE_PERIOD_S 60u
+// After a save fails, how long to wait before trying again. MRAM refuses every write in STATE_LOW_POWER_IDLE, so this
+// keeps the first save after it ends from waiting a whole period. It isn't every step because a chip marked failed
+// makes every mram_record_save() report failure, and that shouldn't turn into an MRAM write every 100 ms.
+#define ADCS_UTC_SAVE_RETRY_S 10u
 // A saved TLE older than this is not restored, since SGP4's error grows by around a km per day
 #define ADCS_TLE_MAX_RESTORE_AGE_DAYS 14.0
 // The photodiodes have to agree on sunlight or eclipse for this many steps in a row (about 1 s) before it is reported,
@@ -74,12 +78,24 @@ static bool sensor_fault = false; // whether a sensor failed its device check du
 static bool in_sunlight = false; // debounced; starts out matching the task manager's default
 static uint8_t sunlight_disagree_steps = 0;
 
-static uint32_t last_utc_save_time = 0;
+static uint32_t last_utc_save_time = 0;    // UTC of the last save that succeeded (or of the one restored at boot)
+static uint32_t last_utc_save_attempt = 0; // UTC of the last save tried, whether or not it worked; paces retries
 
 // Whether the clock has been set from the ground (or by an explicit set-UTC command) since this boot. RAM only, so it
 // is false after every reboot: the UTC restored from MRAM is behind by however long the satellite was off, so it is
 // kept for the TLE age check but body() isn't told the time is valid (B-dot only) until the ground sends the time.
+//
+// DESIGN CONSEQUENCE: after ANY reboot (watchdog, brown-out, reflash, commanded) the ADCS cannot point until the next
+// ground packet reaches us, even with a good TLE restored from MRAM. body() keeps detumbling (B-dot) and all of its
+// checks run, but with time_valid false it has no orbit, so no field model, sun vector, or hand-off to pointing
+// (orbit_fail_reason reads BODY_ORBIT_TIME_INVALID). That was chosen over trusting the restored clock, which is behind
+// by the whole time the satellite was off: a wrong time puts the field model and sun vector in the wrong place, and
+// the filter would converge to a wrong attitude without knowing it. The ground can see which case it is in from the
+// TEL_ADCS_FLAG_TIME_FROM_GROUND bit in the beacon.
 static bool time_from_ground = false;
+// Whether a clock set by the ground has made it into MRAM this boot. Until it has, every ground time tries to save
+// (see set_ground_time()), so a first ground time that arrives while MRAM refuses writes is still saved later.
+static bool ground_time_saved = false;
 
 static adcs_tle_t pending_tle; // a TLE waiting for body() to look at it; only valid if tle_pending is set
 static bool tle_pending = false;
@@ -184,11 +200,30 @@ void adcs_restore_state(void) {
     }
 }
 
+// How far apart two times are, either way round (the ground can set the clock backwards)
+static uint32_t seconds_between(const uint32_t a, const uint32_t b) {
+    return a > b ? a - b : b - a;
+}
+
+// Saves UTC to MRAM. last_utc_save_time only moves when the save really happened: MRAM refuses writes in
+// STATE_LOW_POWER_IDLE, and counting a refused save as done would leave the old time in MRAM for another full period
+static void save_utc(const uint32_t utc) {
+    last_utc_save_attempt = utc;
+    if (!adcs_persist_save_utc(utc)) {
+        debug("adcs: UTC save failed, will retry\n");
+        return;
+    }
+    last_utc_save_time = utc;
+    if (time_from_ground) {
+        ground_time_saved = true;
+    }
+}
+
 void adcs_save_state(void) {
     uint32_t utc;
-    if (utc_get(&utc) == SUCCESS && utc - last_utc_save_time >= ADCS_UTC_SAVE_PERIOD_S) {
-        adcs_persist_save_utc(utc);
-        last_utc_save_time = utc;
+    if (utc_get(&utc) == SUCCESS && seconds_between(utc, last_utc_save_time) >= ADCS_UTC_SAVE_PERIOD_S &&
+        seconds_between(utc, last_utc_save_attempt) >= ADCS_UTC_SAVE_RETRY_S) {
+        save_utc(utc);
     }
 }
 
@@ -196,22 +231,32 @@ void adcs_save_state(void) {
 
 // Sets the clock from a trusted source (ground time) and saves it, so a reboot can restore it as an estimate
 static status_t set_ground_time(const uint32_t unix_time) {
+    uint32_t previous;
+    const bool had_clock = utc_get(&previous) == SUCCESS;
     const status_t result = utc_set(unix_time);
     if (result != SUCCESS) {
         warning("adcs: rejected UTC %lu\n", (unsigned long)unix_time);
         return result;
     }
-    // Every ground station packet carries the time, so only save on the first one this boot or a real correction
-    // (adcs_save_state() keeps the saved UTC fresh otherwise)
-    const uint32_t since_save = unix_time > last_utc_save_time ? unix_time - last_utc_save_time : last_utc_save_time - unix_time;
-    if (!time_from_ground || since_save >= ADCS_UTC_SAVE_PERIOD_S) {
-        adcs_persist_save_utc(unix_time);
-        last_utc_save_time = unix_time;
-    }
     if (!time_from_ground) {
         info("adcs: time set from the ground (%lu)\n", (unsigned long)unix_time);
     }
+    // Set before saving, so that save_utc() counts this save as the ground time being saved
     time_from_ground = true;
+
+    // Every ground station packet carries the time, so most calls only nudge the clock by a second or so and are not
+    // saved here: adcs_save_state() saves the running clock every ADCS_UTC_SAVE_PERIOD_S anyway. It is saved right away
+    // only when that matters:
+    //   - a real correction: the clock was unreadable or off by at least a save period (e.g. the first packet after a
+    //     reboot, when the restored clock is behind by the time the satellite was off). Waiting up to a period would
+    //     risk losing the correction to a reboot.
+    //   - the first ground time of this boot has not reached MRAM yet (it was refused in STATE_LOW_POWER_IDLE, or a
+    //     chip write failed); retried at most every ADCS_UTC_SAVE_RETRY_S, like adcs_save_state()
+    const bool correction = !had_clock || seconds_between(unix_time, previous) >= ADCS_UTC_SAVE_PERIOD_S;
+    const bool retry_due = !ground_time_saved && seconds_between(unix_time, last_utc_save_attempt) >= ADCS_UTC_SAVE_RETRY_S;
+    if (correction || retry_due) {
+        save_utc(unix_time);
+    }
     return SUCCESS;
 }
 
