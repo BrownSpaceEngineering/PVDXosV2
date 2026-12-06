@@ -27,11 +27,75 @@
     #define MOCK_RAD_TO_DEG (180.0 / MOCK_PI)
     #define MOCK_EARTH_MU_KM3_S2 398600.8
 
+    /* ---------- SCENARIOS: uncomment ONE (or none for the fixed Simulink case further down) ---------- */
+    // Each is a set of adcs-c plant_sim key=value settings (see adcs-c tools/plant_sim.c for every key). The same string
+    // runs on the laptop: build/adcs-plant-sim-fsw <the string>  (so board and laptop can be compared). Orbit for all:
+    // ISS-like 51.6 deg, 450 km. Faults marked "while pointing" start once the satellite has pointed for 30 min in a
+    // row (arm_after_point_s), and their times count from then. Instead of editing this file, a scenario can also be
+    // picked at build time:  make dev PLANT_SIM=1 MOCK_DEFS=-DMOCK_SCENARIO_KICK
+    // At the end of the run the board logs "MOCK_DONE ..." (pointing score, hand-off time, step time) every few seconds.
+
+    // #define MOCK_SCENARIO_NOMINAL            // 5 deg/s tip-off, nominal noise: detumble, hand off, point
+    // #define MOCK_SCENARIO_HIGH_TIPOFF        // 30 deg/s tip-off (the top of the assumed range)
+    // #define MOCK_SCENARIO_WORST_NOISE        // every sensor / actuator error at its worst-case value
+    // #define MOCK_SCENARIO_COIL_REVERSED      // X coil wired backwards from launch: B-dot spins up, spin-up flag
+    // #define MOCK_SCENARIO_COIL_OPEN          // Y coil dead, while pointing: points on two coils
+    // #define MOCK_SCENARIO_MAG_DEAD           // magnetometer reads nothing for 30 min, while pointing
+    // #define MOCK_SCENARIO_GYRO_DEAD          // gyro reads nothing for 30 min, while pointing
+    // #define MOCK_SCENARIO_PD_DEAD            // 6 photodiodes dead from launch
+    // #define MOCK_SCENARIO_KICK               // 11 deg/s tumble kick, while pointing: re-detumble, re-acquire
+    // #define MOCK_SCENARIO_GYRO_BIAS_STEP     // gyro bias jumps by ~6 mrad/s, while pointing
+    // #define MOCK_SCENARIO_MAG_BIAS_STEP      // magnetometer hard iron jumps by ~2.7 uT, while pointing
+    // #define MOCK_SCENARIO_DETUMBLE_CMD       // ground detumble-only command for 10 min, while pointing
+    // #define MOCK_SCENARIO_TIME_INVALID       // clock unreadable for 20 min, while pointing
+    // #define MOCK_SCENARIO_BAD_TLE            // an uplinked TLE with its epoch 200 days off (must be rejected)
+
+    #define MOCK_ORBIT_BASE "inc_deg=51.6 alt_km=450 seed=1 "
+    #define MOCK_WHILE_POINTING "arm_after_point_s=1800 "
+    #if defined(MOCK_SCENARIO_NOMINAL)
+        #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=6 w0=5"
+    #elif defined(MOCK_SCENARIO_HIGH_TIPOFF)
+        #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=6 w0=30"
+    #elif defined(MOCK_SCENARIO_WORST_NOISE)
+        #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=6 w0=5 worst=1"
+    #elif defined(MOCK_SCENARIO_COIL_REVERSED)
+        #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=4 w0=5 coil_fault_t=0 coil_gain=-1,1,1"
+    #elif defined(MOCK_SCENARIO_COIL_OPEN)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 coil_fault_t=0 coil_gain=1,0,1"
+    #elif defined(MOCK_SCENARIO_MAG_DEAD)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 mag_dead_t0=0 mag_dead_t1=1800"
+    #elif defined(MOCK_SCENARIO_GYRO_DEAD)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 gyro_dead_t0=0 gyro_dead_t1=1800"
+    #elif defined(MOCK_SCENARIO_PD_DEAD)
+        #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=6 w0=5 pd_dead_mask=0x3F"
+    #elif defined(MOCK_SCENARIO_KICK)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 kick_t=0 kick_dw=0.2,0,0"
+    #elif defined(MOCK_SCENARIO_GYRO_BIAS_STEP)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 gyro_bias_step_t=0 gyro_bias_step=0.005,-0.003,0.002"
+    #elif defined(MOCK_SCENARIO_MAG_BIAS_STEP)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 mag_bias_step_t=0 mag_bias_step=2e-6,-1e-6,1.5e-6"
+    #elif defined(MOCK_SCENARIO_DETUMBLE_CMD)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 detumble_only_t0=0 detumble_only_t1=600"
+    #elif defined(MOCK_SCENARIO_TIME_INVALID)
+        #define MOCK_ARGS MOCK_ORBIT_BASE MOCK_WHILE_POINTING "orbits=6 w0=5 time_invalid_t0=0 time_invalid_t1=1200"
+    #elif defined(MOCK_SCENARIO_BAD_TLE)
+        #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=6 w0=5 uplink_days=0.1 tle_bad_t=3000 tle_bad_kind=4"
+    #endif
+    #if (defined(MOCK_SCENARIO_NOMINAL) + defined(MOCK_SCENARIO_HIGH_TIPOFF) + defined(MOCK_SCENARIO_WORST_NOISE) +           \
+         defined(MOCK_SCENARIO_COIL_REVERSED) + defined(MOCK_SCENARIO_COIL_OPEN) + defined(MOCK_SCENARIO_MAG_DEAD) +          \
+         defined(MOCK_SCENARIO_GYRO_DEAD) + defined(MOCK_SCENARIO_PD_DEAD) + defined(MOCK_SCENARIO_KICK) +                    \
+         defined(MOCK_SCENARIO_GYRO_BIAS_STEP) + defined(MOCK_SCENARIO_MAG_BIAS_STEP) + defined(MOCK_SCENARIO_DETUMBLE_CMD) + \
+         defined(MOCK_SCENARIO_TIME_INVALID) + defined(MOCK_SCENARIO_BAD_TLE)) > 1
+        #error "adcs_mock.c: uncomment only ONE MOCK_SCENARIO_*"
+    #endif
+
     // A Monte Carlo run on the board (adcs-c tools/pvdxos/board_run.py): the script writes adcs_mock_args.h, which
     // defines MOCK_ARGS, the run's plant settings as adcs-c plant_sim key=value pairs (the same string the laptop sims
-    // get for that run, parsed by the same adcs-c plant_args.c), and builds with MOCK_DEFS=-DMOCK_ARGS_FILE. Without
-    // it, the fixed case below runs.
+    // get for that run, parsed by the same adcs-c plant_args.c), and builds with MOCK_DEFS=-DMOCK_ARGS_FILE.
     #ifdef MOCK_ARGS_FILE
+        #ifdef MOCK_ARGS
+            #error "adcs_mock.c: a MOCK_SCENARIO_* is uncommented, but board_run.py supplies its own run: comment it out"
+        #endif
         #include "tasks/adcs/adcs_mock_args.h"
     #endif
     #define MOCK_MAX_ARGS 96
@@ -200,10 +264,10 @@ static double position_error_km(const plant_truth_t *const truth) {
 
 /* ---------- C LIBRARY STUBS ---------- */
 
-    #ifdef MOCK_ARGS_FILE
+    #ifdef MOCK_ARGS
 // adcs-c plant_args.c reads numbers with newlib's strtod(), which links in newlib's stdio support, and that needs these
 // two system calls. Nothing here ever reads or writes a file, so they're never called; they only satisfy the linker.
-// PLANT_SIM Monte Carlo builds only (this file isn't compiled otherwise).
+// PLANT_SIM scenario / Monte Carlo builds only (this file isn't compiled otherwise).
 int _read(int fd, char *buf, int len);
 int _write(int fd, const char *buf, int len);
 int _read(int fd, char *buf, int len) {
@@ -224,7 +288,7 @@ int _write(int fd, const char *buf, int len) {
 
 void adcs_mock_init(void) {
     plant_config_t cfg;
-    #ifdef MOCK_ARGS_FILE
+    #ifdef MOCK_ARGS
     static char args[] = MOCK_ARGS;
     static const char *argv[MOCK_MAX_ARGS];
     const int argc = plant_args_split(args, argv, MOCK_MAX_ARGS);
@@ -247,8 +311,8 @@ void adcs_mock_init(void) {
         cfg.faults = off.faults;
         cfg.kick_on = false;
     }
-    info("adcs mock: Monte Carlo run, %d plant settings, seed %lu, %s orbits, faults armed after %s s of pointing\n", argc,
-         run_seed, fix3(run_orbits), fix3(arm_after_s));
+    info("adcs mock: %d plant settings, seed %lu, %s orbits, faults armed after %s s of pointing: %s\n", argc, run_seed,
+         fix3(run_orbits), fix3(arm_after_s), MOCK_ARGS);
     #else
     plant_default_config(&cfg);
 
