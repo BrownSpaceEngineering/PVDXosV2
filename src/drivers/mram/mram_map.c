@@ -163,14 +163,28 @@ bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, 
     return success;
 }
 
-bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size) {
+// Like the bootloader's mram_read_verified(), but never writes back: only the bootloader's MRAM refresh writes the copy
+bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size, mram_copy_check_t valid) {
     if (offset > MRAM_BOOTLOADER_SIZE || size > MRAM_BOOTLOADER_SIZE - offset) {
         return false;
     }
+    uint32_t address = MRAM_BOOTLOADER_ADDR + offset;
     bool locked = lock();
-    bool success = !mram_read_bytes(MRAM_BOOTLOADER_ADDR + offset, data, size, NULL);
+    bool verified = !mram_read_bytes(address, data, size, NULL) && valid(data, size);
+    // The vote failed or picked wrong (two chips that disagree, or the same bit flipped in two): let the check choose
+    for (uint8_t mram = 1; !verified && mram <= MRAM_CHIP_COUNT; mram++) {
+        if (mram_read_module(mram, address, data, size)) {
+            continue; // Unreadable: the driver marked it failed
+        }
+        verified = valid(data, size);
+        if (!verified) {
+            mram_mark_degraded(mram); // Readable, but its own copy is wrong
+        } else {
+            warning("mram: bootloader copy at 0x%lx failed the vote; using MRAM%u, which passed its check\n", (unsigned long)address, mram);
+        }
+    }
     unlock(locked);
-    return success;
+    return verified;
 }
 
 /* ---------- RECORDS ---------- */

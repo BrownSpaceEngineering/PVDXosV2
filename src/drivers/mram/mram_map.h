@@ -63,10 +63,16 @@ mram_status_t mram_map_status(void);
 bool mram_region_read(mram_region_t region, uint32_t offset, void *data, uint32_t size);
 bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, uint32_t size);
 
+// Checks data read from MRAM (e.g. against its stored CRC). Returns true if the data is good.
+typedef bool (*mram_copy_check_t)(const void *data, uint32_t size);
+
 // Read-only access to the bootloader's golden copy of stage 1 and the stage-2 copies (MRAM_BOOTLOADER_ADDR), for the
-// reflash task. `offset` is from FLASH_STAGE1_ADDR; `size` must be a multiple of 256. Returns false if the range is
-// outside the copy or the voted read fails. PVDXos never writes the copy: only the bootloader's MRAM refresh does.
-bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size);
+// reflash task. `offset` is from FLASH_STAGE1_ADDR; `size` must be a multiple of 256. The voted read is used if it
+// passes `valid`; otherwise each chip is tried on its own and the first one whose copy passes is used, so a vote that
+// can't decide (two chips that disagree) or decides wrong still finds a good copy. A chip whose copy fails is marked
+// degraded. Returns false if the range is outside the copy or no copy passes. PVDXos never writes the copy: only the
+// bootloader's MRAM refresh does.
+bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size, mram_copy_check_t valid);
 
 /*
  * Records: a payload of `size` bytes saved at `offset` within `region` with its size and a CRC, taking up

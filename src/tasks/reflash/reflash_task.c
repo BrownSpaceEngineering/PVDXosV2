@@ -33,10 +33,14 @@ status_t reflash_bootloaders(void) {
 
 static uint8_t slot_buffer[FLASH_STAGE2_SIZE] __attribute__((aligned(4)));
 
-static bool slot_crc_valid(void) {
+// A slot (FLASH_STAGE2_SIZE bytes) ends with the CRC32 of the rest. Shaped as an mram_copy_check_t.
+static bool slot_crc_valid(const void *data, uint32_t size) {
+    if (size != FLASH_STAGE2_SIZE) {
+        return false;
+    }
     uint32_t stored_crc;
-    memcpy(&stored_crc, slot_buffer + BOOTLOADER_CRC_SIZE, sizeof(stored_crc));
-    return crc32(slot_buffer, BOOTLOADER_CRC_SIZE) == stored_crc;
+    memcpy(&stored_crc, (const uint8_t *)data + BOOTLOADER_CRC_SIZE, sizeof(stored_crc));
+    return crc32(data, BOOTLOADER_CRC_SIZE) == stored_crc;
 }
 
 // Only this task calls the scan; MRAM/SPI initialization belongs to OS startup.
@@ -47,17 +51,12 @@ status_t reflash_bootloaders(void) {
         uint32_t address = FLASH_STAGE1_ADDR + index * FLASH_STAGE2_SIZE;
         reflash_checkin();
         bool no_ecc_error = flash_read_bootloader_block(address, slot_buffer);
-        if (no_ecc_error && slot_crc_valid()) {
+        if (no_ecc_error && slot_crc_valid(slot_buffer, sizeof(slot_buffer))) {
             continue;
         }
         warning("reflash: slot %u has %s; checking MRAM\n", (unsigned int)index, no_ecc_error ? "bad CRC" : "ECC error");
-        if (!mram_bootloader_copy_read(address - FLASH_STAGE1_ADDR, slot_buffer, sizeof(slot_buffer))) {
-            warning("reflash: slot %u MRAM read failed; flash unchanged\n", (unsigned int)index);
-            result = ERROR_READ_FAILED;
-            continue;
-        }
-        if (!slot_crc_valid()) {
-            warning("reflash: slot %u MRAM CRC failed; flash unchanged\n", (unsigned int)index);
+        if (!mram_bootloader_copy_read(address - FLASH_STAGE1_ADDR, slot_buffer, sizeof(slot_buffer), slot_crc_valid)) {
+            warning("reflash: slot %u has no MRAM copy that reads and passes its CRC; flash unchanged\n", (unsigned int)index);
             result = ERROR_READ_FAILED;
             continue;
         }
@@ -66,7 +65,7 @@ status_t reflash_bootloaders(void) {
         vTaskSuspendAll();
         bool programmed = flash_program_bootloader_block(address, slot_buffer);
         (void)xTaskResumeAll();
-        if (!programmed || !flash_read_bootloader_block(address, slot_buffer) || !slot_crc_valid()) {
+        if (!programmed || !flash_read_bootloader_block(address, slot_buffer) || !slot_crc_valid(slot_buffer, sizeof(slot_buffer))) {
             warning("reflash: slot %u repair failed\n", (unsigned int)index);
             result = ERROR_WRITE_FAILED;
         } else {
