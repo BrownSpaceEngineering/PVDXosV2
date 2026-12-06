@@ -144,6 +144,15 @@ void uplink_commands_dispatch(cfdp_buff_header_t *buff, size_t n) {
                 target = p_task_manager_task;
                 op = OPERATION_SET_POWER_MODE;
                 break;
+            case SET_ADCS_CONFIG:
+                // Like ADCS_UPDATE_PARAMS: decoded from the uplink buffer by the ADCS task (uplink_decode_adcs_config)
+                target = p_adcs_task;
+                op = OPERATION_ADCS_SET_CONFIG;
+                break;
+            case ADCS_OVERRIDE:
+                target = p_adcs_task;
+                op = OPERATION_ADCS_OVERRIDE;
+                break;
             default:
                 continue; // uplink_packet_parse already rejects unknown types
         }

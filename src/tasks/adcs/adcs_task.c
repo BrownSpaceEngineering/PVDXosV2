@@ -101,6 +101,18 @@ static bool ground_time_saved = false;
 static adcs_tle_t pending_tle; // a TLE waiting for body() to look at it; only valid if tle_pending is set
 static bool tle_pending = false;
 
+// A ground-set sensor map / coil configuration (SET_ADCS_CONFIG) that MRAM hasn't taken yet; retried every
+// ADCS_UTC_SAVE_RETRY_S by adcs_save_state(), so a config sent while MRAM refuses writes still survives a later reboot
+static bool config_save_pending = false;
+static TickType_t config_save_attempt_ticks = 0;
+
+// A timed ground override (ADCS_OVERRIDE): B-dot only, or magnetorquers off. RAM only, so a reboot ends it. Timed by
+// the OS tick count (wraps safely: only the difference from the start is used), not UTC, so a clock change can't
+// extend it.
+static uint8_t override_kind = UPLINK_ADCS_OVERRIDE_CANCEL;
+static TickType_t override_start_ticks = 0;
+static TickType_t override_length_ticks = 0;
+
 // Copied out by adcs_get_telemetry(), which runs on other tasks
 static tel_adcs_data_t telemetry_snapshot;
 
@@ -170,7 +182,64 @@ static void resolve_pending_tle(const body_sensor_rejects_t *const before, const
     }
 }
 
+/* ---------- GROUND CONFIGURATION ---------- */
+
+// body()'s coil configuration as TEL_ADCS_COIL_* bits (what the beacon sends, and what SET_ADCS_CONFIG takes)
+static uint8_t coil_config_bits(void) {
+    float sign[3];
+    bool enabled[3];
+    body_get_coil_config(sign, enabled);
+    uint8_t bits = 0;
+    for (size_t i = 0; i < 3; i++) {
+        if (enabled[i]) {
+            bits |= (uint8_t)(TEL_ADCS_COIL_ENABLED_X << i);
+        }
+        if (sign[i] < 0.0f) {
+            bits |= (uint8_t)(TEL_ADCS_COIL_REVERSED_X << i);
+        }
+    }
+    return bits;
+}
+
+static void set_coil_config_bits(const uint8_t bits) {
+    float sign[3];
+    bool enabled[3];
+    for (size_t i = 0; i < 3; i++) {
+        enabled[i] = (bits & (TEL_ADCS_COIL_ENABLED_X << i)) != 0u;
+        sign[i] = (bits & (TEL_ADCS_COIL_REVERSED_X << i)) != 0u ? -1.0f : 1.0f;
+    }
+    body_set_coil_config(sign, enabled);
+}
+
+static void save_config(void) {
+    adcs_config_t config;
+    body_get_sensor_maps(config.mag_map, config.gyro_map);
+    config.coil_config = coil_config_bits();
+    config_save_attempt_ticks = xTaskGetTickCount();
+    config_save_pending = !adcs_persist_save_config(&config);
+    if (config_save_pending) {
+        warning("adcs: ground config not saved yet, will retry\n");
+    }
+}
+
+// body_reset() goes back to the as-built maps and coils, so a ground-set configuration is applied again after it
+static void restore_config(void) {
+    adcs_config_t config;
+    if (!adcs_persist_load_config(&config)) {
+        return; // none saved: as built
+    }
+    if (!body_set_sensor_maps(config.mag_map, config.gyro_map)) {
+        // Can't happen for a config this code saved (it only saves maps body() accepted); keep the as-built maps
+        warning("adcs: saved sensor maps are invalid, using the as-built ones\n");
+    }
+    set_coil_config_bits(config.coil_config & UPLINK_ADCS_COIL_CONFIG_MASK);
+    info("adcs: restored ground config (coils 0x%x)\n", (unsigned)config.coil_config);
+}
+
 void adcs_restore_state(void) {
+    // First, and whatever happens to the clock and TLE below: the sensor maps and coils are needed even for B-dot
+    restore_config();
+
     // UTC has to come first, or the TLE would be propagated to the wrong time
     uint32_t saved_utc;
     if (!adcs_persist_load_utc(&saved_utc) || utc_set(saved_utc) != SUCCESS) {
@@ -225,6 +294,10 @@ void adcs_save_state(void) {
     if (utc_get(&utc) == SUCCESS && seconds_between(utc, last_utc_save_time) >= ADCS_UTC_SAVE_PERIOD_S &&
         seconds_between(utc, last_utc_save_attempt) >= ADCS_UTC_SAVE_RETRY_S) {
         save_utc(utc);
+    }
+    if (config_save_pending &&
+        (TickType_t)(xTaskGetTickCount() - config_save_attempt_ticks) >= ADCS_UTC_SAVE_RETRY_S * configTICK_RATE_HZ) {
+        save_config();
     }
 }
 
@@ -283,10 +356,70 @@ static status_t exec_update_params(const command_t *const p_cmd) {
     return offer_tle(&tle);
 }
 
+// body() runs B-dot only in detumble-only mode or during a B-dot override
+static void apply_detumble_only(void) {
+    body_set_detumble_only(adcs_mode == ADCS_MODE_DETUMBLE_ONLY || override_kind == UPLINK_ADCS_OVERRIDE_BDOT);
+}
+
 static void set_mode(const adcs_mode_t mode) {
     adcs_mode = mode;
-    body_set_detumble_only(mode == ADCS_MODE_DETUMBLE_ONLY);
+    apply_detumble_only();
     info("adcs: mode set to %s\n", mode == ADCS_MODE_DETUMBLE_ONLY ? "detumble only" : "do point");
+}
+
+// SET_ADCS_CONFIG: new sensor maps and / or coil configuration. body_set_sensor_maps() checks the maps (and changes
+// nothing if either is bad), so a bad command changes nothing at all; a good one is saved to MRAM
+static status_t exec_set_config(const command_t *const p_cmd) {
+    const uint8_t *const data = uplink_data(p_cmd);
+    if (data == NULL) {
+        return ERROR_BAD_ARGS;
+    }
+    uplink_adcs_config_t config;
+    uplink_decode_adcs_config(data, &config);
+
+    const bool set_mag = (config.apply & UPLINK_ADCS_CONFIG_MAG_MAP) != 0u;
+    const bool set_gyro = (config.apply & UPLINK_ADCS_CONFIG_GYRO_MAP) != 0u;
+    if ((set_mag || set_gyro) && !body_set_sensor_maps(set_mag ? config.mag_map : NULL, set_gyro ? config.gyro_map : NULL)) {
+        warning("adcs: rejected uplinked sensor maps\n");
+        return ERROR_BAD_ARGS;
+    }
+    if ((config.apply & UPLINK_ADCS_CONFIG_COIL) != 0u) {
+        set_coil_config_bits(config.coil_config & UPLINK_ADCS_COIL_CONFIG_MASK);
+    }
+    info("adcs: ground config applied (apply 0x%x, coils 0x%x)\n", (unsigned)config.apply, (unsigned)coil_config_bits());
+    save_config();
+    return SUCCESS;
+}
+
+static void end_override(void) {
+    if (override_kind != UPLINK_ADCS_OVERRIDE_CANCEL) {
+        info("adcs: override %u ended\n", (unsigned)override_kind);
+    }
+    override_kind = UPLINK_ADCS_OVERRIDE_CANCEL;
+    apply_detumble_only();
+}
+
+// ADCS_OVERRIDE: start (or replace, or cancel) a timed override
+static status_t exec_override(const command_t *const p_cmd) {
+    const uint8_t *const data = uplink_data(p_cmd);
+    if (data == NULL) {
+        return ERROR_BAD_ARGS;
+    }
+    uplink_adcs_override_t override;
+    uplink_decode_adcs_override(data, &override);
+    if (override.kind >= UPLINK_ADCS_OVERRIDE_KIND_COUNT || override.minutes > UPLINK_ADCS_OVERRIDE_MAX_MINUTES) {
+        return ERROR_BAD_ARGS; // uplink_packet_parse() already rejects these; checked again as the data is re-read
+    }
+    end_override();
+    if (override.kind == UPLINK_ADCS_OVERRIDE_CANCEL || override.minutes == 0u) {
+        return SUCCESS;
+    }
+    override_kind = override.kind;
+    override_start_ticks = xTaskGetTickCount();
+    override_length_ticks = (TickType_t)override.minutes * 60u * configTICK_RATE_HZ;
+    apply_detumble_only();
+    info("adcs: override %u for %u min\n", (unsigned)override.kind, (unsigned)override.minutes);
+    return SUCCESS;
 }
 
 command_t get_adcs_do_point_command(void) {
@@ -327,28 +460,8 @@ command_t get_adcs_set_utc_command(const uint32_t unix_time) {
     };
 }
 
-/*
- * TODO(uplink format not decided): adcs-c already has setters the ground can't reach yet:
- *   - body_set_sensor_maps(mag_codes, gyro_codes): a sensor found mounted / wired the wrong way after launch
- *   - body_set_coil_config(sign, enabled): a reversed or dead magnetorquer
- *   - "B-dot override for ~1 h" (B-dot only, then back to the commanded mode) and "dipole off for ~1 h" (coils off)
- * The wire format isn't decided (uplink_parse.h's ADCS_UPDATE_PARAMS comment; the radio-task branch has its own 40-byte
- * ADCS_UPDATE_PARAMS with 3 rotation bytes and a flags byte, which can't hold both 3-axis maps), so none of this is
- * parsed here yet. What each one needs, whatever the format:
- *   1. parse and validate (body_set_sensor_maps() validates and returns false on a bad map; reject the command then)
- *   2. persist the maps and coil config to MRAM (a new CRC'd record in MRAM_REGION_ADCS next to the TLE and UTC ones,
- *      see adcs_persist.c), but NOT the timed overrides: a reboot ending an override is the safe default
- *   3. RE-APPLY them after EVERY body_reset(): body_reset() restores the as-built maps and +1 / all-enabled coils, so
- *      a stored configuration has to be loaded and set again right after it in adcs_main.c, before the first body()
- *   4. report them: the beacon already carries what adcs-c is using (coil_config, mag_map, gyro_map in
- *      tel_adcs_data_t), so the ground can check a command took effect
- * Proposed minimal encoding, for the team to review (big-endian like the rest of the uplink):
- *   SET_ADCS_CONFIG, 8 bytes: u8 apply mask (bit 0 mag map, bit 1 gyro map, bit 2 coil config, bits 3-7 must be 0),
- *     int8[3] mag map, int8[3] gyro map (+-1/+-2/+-3 = +- sensor x/y/z, as body_set_sensor_maps()), u8 coil config
- *     (same bits as TEL_ADCS_COIL_*: bits 0-2 enabled, bits 3-5 reversed, so the beacon byte can be sent back as is)
- *   ADCS_OVERRIDE, 3 bytes: u8 kind (0 cancel, 1 B-dot only, 2 dipole off), u16 duration in minutes (capped, e.g.
- *     at 24 h). Kept in RAM only, timed against the tick count, not UTC, so a clock correction can't extend it
- */
+// SET_ADCS_CONFIG and ADCS_OVERRIDE (uplink_parse.h has their formats) arrive as CMD_DATA_UPLINK commands, like
+// ADCS_UPDATE_PARAMS, and are decoded here from the uplink buffer
 void exec_command_adcs(command_t *const p_cmd) {
     if (p_cmd->target != p_adcs_task) {
         fatal("adcs: command target is not adcs! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
@@ -376,6 +489,12 @@ void exec_command_adcs(command_t *const p_cmd) {
             // An uplinked TLE (CMD_DATA_UPLINK): holds a reference to its uplink buffer, released below
             p_cmd->result = exec_update_params(p_cmd);
             break;
+        case OPERATION_ADCS_SET_CONFIG:
+            p_cmd->result = exec_set_config(p_cmd);
+            break;
+        case OPERATION_ADCS_OVERRIDE:
+            p_cmd->result = exec_override(p_cmd);
+            break;
         case OPERATION_SET_UNIX_TIME:
         case OPERATION_SET_ADCS_OP_MODE:
         case OPERATION_SET_KEPLER_COEFF:
@@ -400,6 +519,11 @@ void adcs_compute_currents(const float *const last_mag, const float *const mag, 
     // body() does all of the control, in both modes: B-dot detumbling (with its own coil quiet period, before the first
     // TLE, without trusted UTC, and with a failed gyro), the hand-off, pointing, and dropping back to B-dot on a fault
     // or in detumble-only mode. Its currents are used as they are.
+    if (override_kind != UPLINK_ADCS_OVERRIDE_CANCEL &&
+        (TickType_t)(xTaskGetTickCount() - override_start_ticks) >= override_length_ticks) {
+        end_override();
+    }
+
     int unix_time = 0;
     int jd_scalar = 0;
     float jd_frac = 0.0f;
@@ -414,6 +538,11 @@ void adcs_compute_currents(const float *const last_mag, const float *const mag, 
     body(last_mag, mag, gyro, photodiodes, adcs_get_tle_update(), unix_time, jd_scalar, jd_frac, time_valid, dt, currents);
     body_get_sensor_rejects(&after);
     resolve_pending_tle(&before, &after);
+
+    // Dipole-off override: body() keeps running (its estimate stays current), but its currents aren't driven
+    if (override_kind == UPLINK_ADCS_OVERRIDE_DIPOLE_OFF) {
+        currents[0] = currents[1] = currents[2] = 0.0f;
+    }
 }
 
 /* ---------- SENSORS ---------- */
@@ -580,19 +709,17 @@ static void adcs_fill_config(tel_adcs_data_t *const telemetry) {
         telemetry->mag_bias_nT[i] = sat_i16(mag_bias_T[i] * TESLA_TO_NANOTESLA);
     }
 
-    float coil_sign[3];
-    bool coil_enabled[3];
-    body_get_coil_config(coil_sign, coil_enabled);
-    for (size_t i = 0; i < 3; i++) {
-        if (coil_enabled[i]) {
-            telemetry->coil_config |= (uint8_t)(TEL_ADCS_COIL_ENABLED_X << i);
-        }
-        if (coil_sign[i] < 0.0f) {
-            telemetry->coil_config |= (uint8_t)(TEL_ADCS_COIL_REVERSED_X << i);
-        }
-    }
-
+    telemetry->coil_config = coil_config_bits();
     body_get_sensor_maps(telemetry->mag_map, telemetry->gyro_map);
+
+    if (override_kind == UPLINK_ADCS_OVERRIDE_BDOT) {
+        telemetry->flags2 |= TEL_ADCS_FLAG2_OVERRIDE_BDOT;
+    } else if (override_kind == UPLINK_ADCS_OVERRIDE_DIPOLE_OFF) {
+        telemetry->flags2 |= TEL_ADCS_FLAG2_OVERRIDE_DIPOLE_OFF;
+    }
+    if (config_save_pending) {
+        telemetry->flags2 |= TEL_ADCS_FLAG2_CONFIG_SAVE_PENDING;
+    }
 }
 
 // The compact form of body()'s sensor and input checks (see tel_adcs_data_t)
@@ -627,6 +754,10 @@ static void adcs_fill_rejects(tel_adcs_data_t *const telemetry) {
     telemetry->orbit_fail_streak = sat_u16(rejects.orbit_fail_streak);
     telemetry->orbit_fail_reason = sat_u8(rejects.orbit_fail_reason);
     telemetry->gyro_fail_streak = sat_u16(rejects.gyro_fail_streak);
+    telemetry->rej_mag_gyro_mismatch = sat_u16(rejects.mag_gyro_mismatch);
+    if (rejects.bdot_spinup != 0u) {
+        telemetry->flags |= TEL_ADCS_FLAG_BDOT_SPINUP;
+    }
 }
 
 void adcs_publish_telemetry(void) {

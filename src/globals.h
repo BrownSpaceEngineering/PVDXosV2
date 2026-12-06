@@ -114,6 +114,8 @@ typedef enum {
     OPERATION_SET_UNIX_TIME,    // p_data: uint32_t timestamp
     OPERATION_SET_ADCS_OP_MODE, // p_data: uplink_cmd_t* uplink_cmd
     OPERATION_ADCS_UPDATE_PARAMS,
+    OPERATION_ADCS_SET_CONFIG, // CMD_DATA_UPLINK: uplink_adcs_config_t, decoded by the ADCS task
+    OPERATION_ADCS_OVERRIDE,   // CMD_DATA_UPLINK: uplink_adcs_override_t, decoded by the ADCS task
 
     // CFDP Operations
     OPERATION_CFDP_PUT, // data: cfdp_put_t cfdp_put. Cancels and timeouts are task notifications (see cfdp_task.h)

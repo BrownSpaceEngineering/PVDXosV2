@@ -38,6 +38,9 @@ typedef enum uplink_cmd_type {
     SET_ADCS_OP_MODE,          // tel_adcs_opmode_t (u16); other values reject the uplink. TODO: the sheet doesn't give its handling
     ADCS_UPDATE_PARAMS,        // uplink_adcs_parameters_t. MRAM
     SET_PWR_MODE,              // power mode (u16 enum). Direct. TODO: the power mode values aren't defined yet
+    // Not on the sheet yet (proposed by ADCS; the ground software must use the same numbers): see the structs below
+    SET_ADCS_CONFIG,           // uplink_adcs_config_t (UPLINK_ADCS_CONFIG_SIZE bytes). Saved to MRAM by ADCS
+    ADCS_OVERRIDE,             // uplink_adcs_override_t (UPLINK_ADCS_OVERRIDE_SIZE bytes). RAM only
     UPLINK_CMD_COUNT,          // not a command
 } uplink_cmd_type_e;
 
@@ -60,6 +63,39 @@ typedef struct {
     float bstar;               // B* drag term, 1/earth radii
 } uplink_adcs_parameters_t;
 
+// SET_ADCS_CONFIG: replace the magnetometer / gyro axis maps and / or the magnetorquer configuration, e.g. after a
+// sensor or coil is found mounted or wired the wrong way. Only the parts selected in `apply` change. To go back to the
+// as-built configuration, send the as-built values (the beacon's mag_map, gyro_map and coil_config show what is in use).
+// Wire format (big-endian, 8 bytes): u8 apply | i8[3] mag_map | i8[3] gyro_map | u8 coil_config
+#define UPLINK_ADCS_CONFIG_SIZE 8
+#define UPLINK_ADCS_CONFIG_MAG_MAP (1u << 0)  // apply mag_map
+#define UPLINK_ADCS_CONFIG_GYRO_MAP (1u << 1) // apply gyro_map
+#define UPLINK_ADCS_CONFIG_COIL (1u << 2)     // apply coil_config
+#define UPLINK_ADCS_CONFIG_APPLY_MASK 0x07u   // any other bit set rejects the uplink
+#define UPLINK_ADCS_COIL_CONFIG_MASK 0x3Fu    // TEL_ADCS_COIL_* bits; any other bit set rejects the uplink
+typedef struct {
+    uint8_t apply;       // UPLINK_ADCS_CONFIG_* bits, at least one
+    int8_t mag_map[3];   // per body axis: +-1 / +-2 / +-3 = +- sensor x / y / z (as body_set_sensor_maps())
+    int8_t gyro_map[3];  // same codes; must be a proper rotation (checked by body_set_sensor_maps())
+    uint8_t coil_config; // TEL_ADCS_COIL_* bits: 0-2 coil x / y / z enabled, 3-5 coil x / y / z reversed
+} uplink_adcs_config_t;
+
+// ADCS_OVERRIDE: for a set time, run B-dot only, or keep the magnetorquers off, then go back to the commanded mode.
+// Not saved: a reboot ends it, which is the safe default. Timed by the OS tick, so a clock change can't extend it.
+// Wire format (big-endian, 3 bytes): u8 kind | u16 minutes
+#define UPLINK_ADCS_OVERRIDE_SIZE 3
+#define UPLINK_ADCS_OVERRIDE_MAX_MINUTES 1440u // 24 h
+typedef enum {
+    UPLINK_ADCS_OVERRIDE_CANCEL = 0,     // end an override now (minutes must be 0)
+    UPLINK_ADCS_OVERRIDE_BDOT = 1,       // B-dot only (body() keeps estimating, never hands off to pointing)
+    UPLINK_ADCS_OVERRIDE_DIPOLE_OFF = 2, // magnetorquers off (body() keeps running, its currents aren't driven)
+    UPLINK_ADCS_OVERRIDE_KIND_COUNT,
+} uplink_adcs_override_kind_t;
+typedef struct {
+    uint8_t kind;     // uplink_adcs_override_kind_t
+    uint16_t minutes; // 1-UPLINK_ADCS_OVERRIDE_MAX_MINUTES (0 for CANCEL)
+} uplink_adcs_override_t;
+
 typedef struct {
     uplink_cmd_type_t type;
     uint32_t data_size;  // bytes of command data
@@ -80,6 +116,8 @@ typedef struct {
         uint16_t adcs_op_mode; // a tel_adcs_opmode_t
         uplink_adcs_parameters_t adcs_parameters;
         uint16_t power_mode;
+        uplink_adcs_config_t adcs_config;
+        uplink_adcs_override_t adcs_override;
     } args;
 } uplink_parsed_cmd_t;
 
@@ -120,5 +158,10 @@ bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len
  * \param out - decoded parameters
  */
 void uplink_decode_adcs_parameters(const uint8_t *data, uplink_adcs_parameters_t *out);
+
+// Decode the data of a SET_ADCS_CONFIG / ADCS_OVERRIDE command (the only places that know their byte layouts; the
+// ADCS task uses them on the uplink buffer). No validation here: uplink_packet_parse() already checked the uplink.
+void uplink_decode_adcs_config(const uint8_t *data, uplink_adcs_config_t *out);
+void uplink_decode_adcs_override(const uint8_t *data, uplink_adcs_override_t *out);
 
 #endif // UPLINK_PARSE_H

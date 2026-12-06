@@ -26,7 +26,7 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - `TRANSMIT_ON_OFF`: meaning of its byte; command or PUSP notifications only?
 - Sheet gives no handling for Reboot or Set ADCS opmode; power mode values undefined.
 - Enable/disable device rejects states other than 0/1; confirm.
-- ADCS command struct TBD: rotation matrices, flip magnetorquer current, B-dot override, dipole command ("1(?) hour"). adcs-c already has `body_set_sensor_maps()` / `body_set_coil_config()`; see the proposal above `exec_command_adcs()` (must be persisted and re-applied after every `body_reset()`).
+- ADCS sensor maps / coil config / overrides: implemented on `adcs-integration` as two NEW uplink types, `SET_ADCS_CONFIG` (13, 8 bytes) and `ADCS_OVERRIDE` (14, 3 bytes), formats in `uplink_parse.h`. Not on the uplink sheet yet: the ground software and sheet must adopt the same numbers and layouts.
 - Not routed to a task: enable/disable device (add to state machine inputs), take picture, take IV curve.
 - Take IV curve: sweep can't use the sampling resolution (fixed 64 steps).
 - Task manager drops Reboot, Transmit on/off, Set power mode.

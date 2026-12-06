@@ -22,6 +22,8 @@ static const uint32_t command_data_sizes[UPLINK_CMD_COUNT] = {
     [SET_ADCS_OP_MODE] = 2,
     [ADCS_UPDATE_PARAMS] = UPLINK_ADCS_PARAMETERS_SIZE, // TODO: will change once the ADCS command format is decided (see uplink_adcs_parameters_t)
     [SET_PWR_MODE] = 2,
+    [SET_ADCS_CONFIG] = UPLINK_ADCS_CONFIG_SIZE,
+    [ADCS_OVERRIDE] = UPLINK_ADCS_OVERRIDE_SIZE,
 };
 
 /* ---------- READING ---------- */
@@ -153,6 +155,27 @@ static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
         case SET_PWR_MODE:
             cmd->args.power_mode = get_uint16(&data);
             break;
+        case SET_ADCS_CONFIG: {
+            uplink_adcs_config_t *const c = &cmd->args.adcs_config;
+            uplink_decode_adcs_config(cmd->data, c);
+            // The maps themselves are checked by body_set_sensor_maps() in the ADCS task (each sensor axis once, gyro a
+            // proper rotation); here only what the format itself rules out
+            if (c->apply == 0u || (c->apply & ~UPLINK_ADCS_CONFIG_APPLY_MASK) != 0u ||
+                (c->coil_config & ~UPLINK_ADCS_COIL_CONFIG_MASK) != 0u) {
+                return true;
+            }
+            break;
+        }
+        case ADCS_OVERRIDE: {
+            uplink_adcs_override_t *const o = &cmd->args.adcs_override;
+            uplink_decode_adcs_override(cmd->data, o);
+            const bool cancel = o->kind == UPLINK_ADCS_OVERRIDE_CANCEL;
+            if (o->kind >= UPLINK_ADCS_OVERRIDE_KIND_COUNT || (cancel && o->minutes != 0u) ||
+                (!cancel && (o->minutes == 0u || o->minutes > UPLINK_ADCS_OVERRIDE_MAX_MINUTES))) {
+                return true;
+            }
+            break;
+        }
         default:
             return true;
     }
@@ -169,6 +192,24 @@ void uplink_decode_adcs_parameters(const uint8_t *data, uplink_adcs_parameters_t
     out->mean_anomaly = get_float(&r);
     out->mean_motion = get_float(&r);
     out->bstar = get_float(&r);
+}
+
+void uplink_decode_adcs_config(const uint8_t *data, uplink_adcs_config_t *out) {
+    uplink_reader_t r = {.buf = data, .size = UPLINK_ADCS_CONFIG_SIZE};
+    out->apply = get_uint8(&r);
+    for (size_t i = 0; i < 3; i++) {
+        out->mag_map[i] = (int8_t)get_uint8(&r);
+    }
+    for (size_t i = 0; i < 3; i++) {
+        out->gyro_map[i] = (int8_t)get_uint8(&r);
+    }
+    out->coil_config = get_uint8(&r);
+}
+
+void uplink_decode_adcs_override(const uint8_t *data, uplink_adcs_override_t *out) {
+    uplink_reader_t r = {.buf = data, .size = UPLINK_ADCS_OVERRIDE_SIZE};
+    out->kind = get_uint8(&r);
+    out->minutes = get_uint16(&r);
 }
 
 bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len) {

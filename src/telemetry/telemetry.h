@@ -135,10 +135,15 @@ typedef enum {
 //   UTC_VALID set, TIME_FROM_GROUND clear  clock restored from MRAM, not trusted: waiting for a ground packet
 //   both set                           time trusted
 #define TEL_ADCS_FLAG_TIME_FROM_GROUND (1u << 6)
-// Bit 7: free. Reserved for the B-dot spin-up detected flag being added to adcs-c (a latched bool)
+// B-dot is raising the body rate instead of lowering it (adcs-c body_bdot_spinup_detected(), latched until a coil
+// configuration change or reboot): most likely a reversed magnetorquer. The ground fixes it with SET_ADCS_CONFIG
+#define TEL_ADCS_FLAG_BDOT_SPINUP (1u << 7)
 
 // Bits of tel_adcs_data_t.flags2
 #define TEL_ADCS_FLAG2_MAG_BIAS_APPLIED (1u << 0) // body() is subtracting mag_bias_nT from the magnetometer readings
+#define TEL_ADCS_FLAG2_OVERRIDE_BDOT (1u << 1)       // an ADCS_OVERRIDE B-dot-only override is running
+#define TEL_ADCS_FLAG2_OVERRIDE_DIPOLE_OFF (1u << 2) // an ADCS_OVERRIDE magnetorquers-off override is running
+#define TEL_ADCS_FLAG2_CONFIG_SAVE_PENDING (1u << 3) // a SET_ADCS_CONFIG is applied but not in MRAM yet (retrying)
 // Bits 1-7: free
 
 // Bits of tel_adcs_data_t.coil_config (from body_get_coil_config(); set from the ground, see exec_command_adcs())
@@ -160,7 +165,7 @@ typedef enum {
  *      249    12  gyro_bias[3]           float, rad/s
  *      261    24  covariance_diag[6]     float, rad^2 then (rad/s)^2
  *      285     1  opmode
- *      286     1  flags                  TEL_ADCS_FLAG_*; bit 7 reserved (B-dot spin-up detected, coming in adcs-c)
+ *      286     1  flags                  TEL_ADCS_FLAG_*
  *      287     2  filter_resets
  *      289     4  tle_epoch_unix_time
  *      293    18  rej_gyro_stuck, rej_gyro_spike, rej_mag_stuck, rej_mag_norm, rej_mag_nan, rej_innovation_gated,
@@ -177,7 +182,7 @@ typedef enum {
  *      329     1  coil_config            TEL_ADCS_COIL_*
  *      330     3  mag_map[3]             int8 sensor axis codes
  *      333     3  gyro_map[3]            int8 sensor axis codes
- *      335     2  reserved, sent as 0: for the magnetometer-vs-gyro mismatch reject counter coming in adcs-c (uint16)
+ *      335     2  rej_mag_gyro_mismatch  uint16
  *    = 337 last byte; 113 bytes in all
  */
 typedef struct {
@@ -214,7 +219,8 @@ typedef struct {
     // +-1 / +-2 / +-3 = +- sensor x / y / z (see sensor_frames.h in adcs-c)
     int8_t mag_map[3];
     int8_t gyro_map[3];
-    // Then 2 reserved bytes (see the table above); not a struct field, so nothing can fill them by accident
+    // Magnetometer readings that stayed frozen while the gyro saw rotation (adcs-c rejects.mag_gyro_mismatch), total
+    uint16_t rej_mag_gyro_mismatch;
 } tel_adcs_data_t;
 
 // A photodiode counts as failing in pd_failing_mask after this many consecutive rejected ticks (1 s at 10 Hz), so one

@@ -173,9 +173,7 @@ static void serialize_adcs(tel_writer_t *w, const tel_adcs_data_t *adcs) {
     put_uint8(w, adcs->coil_config);
     put_bytes(w, adcs->mag_map, sizeof(adcs->mag_map)); // int8: two's complement, one byte each
     put_bytes(w, adcs->gyro_map, sizeof(adcs->gyro_map));
-    // Reserved for the magnetometer-vs-gyro mismatch reject counter coming in adcs-c (uint16); zeros until then, so
-    // adding it later doesn't move anything after it
-    put_uint16(w, 0);
+    put_uint16(w, adcs->rej_mag_gyro_mismatch);
 }
 
 static void serialize_mram(tel_writer_t *w, const tel_mram_data_t *mram) {
