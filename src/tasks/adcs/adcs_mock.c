@@ -27,28 +27,28 @@
     #define MOCK_RAD_TO_DEG (180.0 / MOCK_PI)
     #define MOCK_EARTH_MU_KM3_S2 398600.8
 
-    /* ---------- SCENARIOS: uncomment ONE (or none for the fixed Simulink case further down) ---------- */
-    // Each is a set of adcs-c plant_sim key=value settings (see adcs-c tools/plant_sim.c for every key). The same string
-    // runs on the laptop: build/adcs-plant-sim-fsw <the string>  (so board and laptop can be compared). Orbit for all:
-    // ISS-like 51.6 deg, 450 km. Faults marked "while pointing" start once the satellite has pointed for 30 min in a
-    // row (arm_after_point_s), and their times count from then. Instead of editing this file, a scenario can also be
-    // picked at build time:  make dev PLANT_SIM=1 MOCK_DEFS=-DMOCK_SCENARIO_KICK
-    // At the end of the run the board logs "MOCK_DONE ..." (pointing score, hand-off time, step time) every few seconds.
+/* ---------- SCENARIOS: uncomment ONE (or none for the fixed Simulink case further down) ---------- */
+// Each is a set of adcs-c plant_sim key=value settings (see adcs-c tools/plant_sim.c for every key). The same string
+// runs on the laptop: build/adcs-plant-sim-fsw <the string>  (so board and laptop can be compared). Orbit for all:
+// ISS-like 51.6 deg, 450 km. Faults marked "while pointing" start once the satellite has pointed for 30 min in a
+// row (arm_after_point_s), and their times count from then. Instead of editing this file, a scenario can also be
+// picked at build time:  make dev PLANT_SIM=1 MOCK_DEFS=-DMOCK_SCENARIO_KICK
+// At the end of the run the board logs "MOCK_DONE ..." (pointing score, hand-off time, step time) every few seconds.
 
-    // #define MOCK_SCENARIO_NOMINAL            // 5 deg/s tip-off, nominal noise: detumble, hand off, point
-    // #define MOCK_SCENARIO_HIGH_TIPOFF        // 30 deg/s tip-off (the top of the assumed range)
-    // #define MOCK_SCENARIO_WORST_NOISE        // every sensor / actuator error at its worst-case value
-    // #define MOCK_SCENARIO_COIL_REVERSED      // X coil wired backwards from launch: B-dot spins up, spin-up flag
-    // #define MOCK_SCENARIO_COIL_OPEN          // Y coil dead, while pointing: points on two coils
-    // #define MOCK_SCENARIO_MAG_DEAD           // magnetometer reads nothing for 30 min, while pointing
-    // #define MOCK_SCENARIO_GYRO_DEAD          // gyro reads nothing for 30 min, while pointing
-    // #define MOCK_SCENARIO_PD_DEAD            // 6 photodiodes dead from launch
-    // #define MOCK_SCENARIO_KICK               // 11 deg/s tumble kick, while pointing: re-detumble, re-acquire
-    // #define MOCK_SCENARIO_GYRO_BIAS_STEP     // gyro bias jumps by ~6 mrad/s, while pointing
-    // #define MOCK_SCENARIO_MAG_BIAS_STEP      // magnetometer hard iron jumps by ~2.7 uT, while pointing
-    // #define MOCK_SCENARIO_DETUMBLE_CMD       // ground detumble-only command for 10 min, while pointing
-    // #define MOCK_SCENARIO_TIME_INVALID       // clock unreadable for 20 min, while pointing
-    // #define MOCK_SCENARIO_BAD_TLE            // an uplinked TLE with its epoch 200 days off (must be rejected)
+    #define MOCK_SCENARIO_NOMINAL // 5 deg/s tip-off, nominal noise: detumble, hand off, point
+// #define MOCK_SCENARIO_HIGH_TIPOFF        // 30 deg/s tip-off (the top of the assumed range)
+// #define MOCK_SCENARIO_WORST_NOISE        // every sensor / actuator error at its worst-case value
+// #define MOCK_SCENARIO_COIL_REVERSED      // X coil wired backwards from launch: B-dot spins up, spin-up flag
+// #define MOCK_SCENARIO_COIL_OPEN          // Y coil dead, while pointing: points on two coils
+// #define MOCK_SCENARIO_MAG_DEAD           // magnetometer reads nothing for 30 min, while pointing
+// #define MOCK_SCENARIO_GYRO_DEAD          // gyro reads nothing for 30 min, while pointing
+// #define MOCK_SCENARIO_PD_DEAD            // 6 photodiodes dead from launch
+// #define MOCK_SCENARIO_KICK               // 11 deg/s tumble kick, while pointing: re-detumble, re-acquire
+// #define MOCK_SCENARIO_GYRO_BIAS_STEP     // gyro bias jumps by ~6 mrad/s, while pointing
+// #define MOCK_SCENARIO_MAG_BIAS_STEP      // magnetometer hard iron jumps by ~2.7 uT, while pointing
+// #define MOCK_SCENARIO_DETUMBLE_CMD       // ground detumble-only command for 10 min, while pointing
+// #define MOCK_SCENARIO_TIME_INVALID       // clock unreadable for 20 min, while pointing
+// #define MOCK_SCENARIO_BAD_TLE            // an uplinked TLE with its epoch 200 days off (must be rejected)
 
     #define MOCK_ORBIT_BASE "inc_deg=51.6 alt_km=450 seed=1 "
     #define MOCK_WHILE_POINTING "arm_after_point_s=1800 "
@@ -81,10 +81,10 @@
     #elif defined(MOCK_SCENARIO_BAD_TLE)
         #define MOCK_ARGS MOCK_ORBIT_BASE "orbits=6 w0=5 uplink_days=0.1 tle_bad_t=3000 tle_bad_kind=4"
     #endif
-    #if (defined(MOCK_SCENARIO_NOMINAL) + defined(MOCK_SCENARIO_HIGH_TIPOFF) + defined(MOCK_SCENARIO_WORST_NOISE) +           \
-         defined(MOCK_SCENARIO_COIL_REVERSED) + defined(MOCK_SCENARIO_COIL_OPEN) + defined(MOCK_SCENARIO_MAG_DEAD) +          \
-         defined(MOCK_SCENARIO_GYRO_DEAD) + defined(MOCK_SCENARIO_PD_DEAD) + defined(MOCK_SCENARIO_KICK) +                    \
-         defined(MOCK_SCENARIO_GYRO_BIAS_STEP) + defined(MOCK_SCENARIO_MAG_BIAS_STEP) + defined(MOCK_SCENARIO_DETUMBLE_CMD) + \
+    #if (defined(MOCK_SCENARIO_NOMINAL) + defined(MOCK_SCENARIO_HIGH_TIPOFF) + defined(MOCK_SCENARIO_WORST_NOISE) +                        \
+         defined(MOCK_SCENARIO_COIL_REVERSED) + defined(MOCK_SCENARIO_COIL_OPEN) + defined(MOCK_SCENARIO_MAG_DEAD) +                       \
+         defined(MOCK_SCENARIO_GYRO_DEAD) + defined(MOCK_SCENARIO_PD_DEAD) + defined(MOCK_SCENARIO_KICK) +                                 \
+         defined(MOCK_SCENARIO_GYRO_BIAS_STEP) + defined(MOCK_SCENARIO_MAG_BIAS_STEP) + defined(MOCK_SCENARIO_DETUMBLE_CMD) +              \
          defined(MOCK_SCENARIO_TIME_INVALID) + defined(MOCK_SCENARIO_BAD_TLE)) > 1
         #error "adcs_mock.c: uncomment only ONE MOCK_SCENARIO_*"
     #endif
@@ -311,8 +311,8 @@ void adcs_mock_init(void) {
         cfg.faults = off.faults;
         cfg.kick_on = false;
     }
-    info("adcs mock: %d plant settings, seed %lu, %s orbits, faults armed after %s s of pointing: %s\n", argc, run_seed,
-         fix3(run_orbits), fix3(arm_after_s), MOCK_ARGS);
+    info("adcs mock: %d plant settings, seed %lu, %s orbits, faults armed after %s s of pointing: %s\n", argc, run_seed, fix3(run_orbits),
+         fix3(arm_after_s), MOCK_ARGS);
     #else
     plant_default_config(&cfg);
 
@@ -422,12 +422,12 @@ static double nadir_p95_deg(void) {
 }
 
 static void log_done(void) {
-    info("MOCK_DONE seed=%lu orbits=%s armed=%d handoff_s=%s avail15=%s nadir_rms_pt=%s nadir_p95_pt=%s "
-         "nadir_max_pt=%s pos_err_max_km=%s resets=%d n_settled=%lu uplinks=%lu step_ms_max=%lu\n",
-         run_seed, fix3(run_orbits), armed, fix3(t_handoff_s), fix3(n_settled ? (double)n_good / (double)n_settled : NAN),
-         fix3(n_pointing ? sqrt(nadir_sum_sq / (double)n_pointing) : NAN), fix3(nadir_p95_deg()),
-         fix3(n_pointing ? nadir_max_deg : NAN), fix3(pos_err_max_km), body_get_filter_resets(), (unsigned long)n_settled,
-         (unsigned long)uplinks, (unsigned long)step_ms_max);
+    info(
+        "MOCK_DONE seed=%lu orbits=%s armed=%d handoff_s=%s avail15=%s nadir_rms_pt=%s nadir_p95_pt=%s "
+        "nadir_max_pt=%s pos_err_max_km=%s resets=%d n_settled=%lu uplinks=%lu step_ms_max=%lu\n",
+        run_seed, fix3(run_orbits), armed, fix3(t_handoff_s), fix3(n_settled ? (double)n_good / (double)n_settled : NAN),
+        fix3(n_pointing ? sqrt(nadir_sum_sq / (double)n_pointing) : NAN), fix3(nadir_p95_deg()), fix3(n_pointing ? nadir_max_deg : NAN),
+        fix3(pos_err_max_km), body_get_filter_resets(), (unsigned long)n_settled, (unsigned long)uplinks, (unsigned long)step_ms_max);
 }
 
 // One 1 Hz score sample (called every 10 plant ticks)
