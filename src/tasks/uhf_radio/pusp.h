@@ -42,8 +42,18 @@ typedef struct pusp_packet {
 #define PUSP_NOTIF_POWER_FORCE_LOW (1u << PUSP_NOTIF_POWER_SHIFT)
 #define PUSP_NOTIF_POWER_AUTO (2u << PUSP_NOTIF_POWER_SHIFT)
 #define PUSP_NOTIF_POWER_FORCE_HIGH (3u << PUSP_NOTIF_POWER_SHIFT)
+// Receive-only pass, only read from a SYN, like PUSP_NOTIF_SBAND_PASS. The satellite skips the handshake: no SYN_ACK, it
+// goes straight to ESTABLISH_RECV and never takes the turn, so the ground can push class 1 (unacknowledged) CFDP
+// transactions, e.g. urgent commands. Always a UHF-only pass: PUSP_NOTIF_SBAND_PASS is ignored alongside it. Accepted even
+// while transmit is disabled, since the satellite sends nothing; that pass is the one exception to LISTEN being the only
+// state with transmit off. A SYN without the flag mid-pass upgrades to a normal link (SYN_ACK, SYN_RECV) if transmit is
+// enabled, and is ignored if not. The pass ends on the link inactivity timeout. CFDP still sees a UHF pass, so anything it
+// queues for downlink waits in the queue and is dropped when the next pass starts
+#define PUSP_NOTIF_RX_ONLY_PASS (1u << 5)
+
 #define PUSP_NOTIF_KNOWN                                                                                                                   \
-    (PUSP_NOTIF_DISABLE_TX | PUSP_NOTIF_ENABLE_TX | PUSP_NOTIF_SBAND_PASS | PUSP_NOTIF_POWER_MASK) // Bits 5-7 are unused
+    (PUSP_NOTIF_DISABLE_TX | PUSP_NOTIF_ENABLE_TX | PUSP_NOTIF_SBAND_PASS | PUSP_NOTIF_POWER_MASK |                                        \
+     PUSP_NOTIF_RX_ONLY_PASS) // Bits 6-7 are unused
 
 _Static_assert(sizeof(pusp_packet_t) == 2, "the PUSP payload is two bytes");
 #endif // PUSP_H

@@ -50,8 +50,8 @@ uhf_state_t beacon_proc(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
 }
 
 /**
- * No link. Radio in RX, waiting for a SYN. While transmit is disabled this is the only state: SYNs are ignored and no
- * beacon starts.
+ * No link. Radio in RX, waiting for a SYN. While transmit is disabled no beacon starts and SYNs are ignored, except one
+ * opening a receive-only pass (PUSP_NOTIF_RX_ONLY_PASS), which goes straight to ESTABLISH_RECV without a SYN_ACK.
  */
 uhf_state_t listen_proc(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
     switch (rx->kind) {
@@ -65,11 +65,18 @@ uhf_state_t listen_proc(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
                 return LISTEN; // Only carries notification flags, which uhf_step() has already acted on
             }
             if (rx->dir == SYN) {
+                // Read before the state change: entering a link state starts the pass, of this type
+                ctx->rx_only_pass = uhf_rx_rx_only_pass(rx);
+                if (ctx->rx_only_pass) {
+                    // No handshake and nothing sent, so this works with transmit disabled too. Always a UHF pass
+                    ctx->sband_pass = false;
+                    info("Radio: SYN for a receive-only UHF pass, no SYN_ACK\n");
+                    return ESTABLISH_RECV;
+                }
                 if (!uhf_tx_is_enabled()) {
                     info("Radio: ignoring SYN, transmit disabled\n");
                     return LISTEN;
                 }
-                // Read before the state change: entering SYN_RECV starts the pass, of this type
                 ctx->sband_pass = uhf_rx_sband_pass(rx);
                 info("Radio: SYN for a %s pass\n", ctx->sband_pass ? "UHF + S-band" : "UHF");
                 uhf_transmit_pusp(SYN_ACK);
@@ -116,7 +123,8 @@ uhf_state_t syn_recv_proc(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
 
 /**
  * The ground has the turn. Radio in RX. No retry timer: only the link inactivity timeout gets us out of here without a
- * directive.
+ * directive. In a receive-only pass (PUSP_NOTIF_RX_ONLY_PASS) the ground keeps the turn: YLD and YLD_ACK are ignored
+ * and nothing is sent.
  */
 uhf_state_t establish_recv_proc(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
     const uhf_state_t link = uhf_link_check(ctx, rx);
@@ -126,6 +134,10 @@ uhf_state_t establish_recv_proc(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
 
     if (rx->kind == UHF_RX_CFDP) {
         uhf_forward_cfdp(rx);
+    } else if (ctx->rx_only_pass) {
+        if (uhf_rx_is_pusp(rx, YLD) || uhf_rx_is_pusp(rx, YLD_ACK)) {
+            debug("Radio: ignoring PUSP directive %u in a receive-only pass\n", rx->dir);
+        }
     } else if (uhf_rx_is_pusp(rx, YLD)) {
         uhf_transmit_pusp(YLD_ACK);
         return TRANS_TO_TX;
