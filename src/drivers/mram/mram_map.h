@@ -10,14 +10,14 @@
  * still found by the next. To add a region, take free space after the last one, add it to mram_region_t and to the
  * table and checks in mram_map.c.
  *
- *   0x000000  bootloader golden copy of the flash OS image (MRAM_OS_ADDR)          512 KB
- *   0x080000  bootloader golden copy of the bootloaders (MRAM_BOOTLOADER_ADDR)       72 KB
+ *   0x000000  bootloader golden copy of the flash OS image (MRAM_OS_ADDR)        512 KB
+ *   0x080000  bootloader golden copy of the bootloaders (MRAM_BOOTLOADER_ADDR)    72 KB
  *   0x092000  unused guard                                                         4 KB
  *   0x093000  MRAM_REGION_BURN_RECORD                                              4 KB
  *   0x094000  MRAM_REGION_ADCS                                                     4 KB
  *   0x095000  MRAM_REGION_PEROVSKITE                                              32 KB
  *   0x09D000  MRAM_REGION_CAMERA                                                 388 KB
- *   0x0FE000  free, to the end of the chip at 0x100000                             8 KB
+ *   0x0FE000  MRAM_REGION_DISPLAY_BITMAP                                           8 KB
  */
 
 #include <stdbool.h>
@@ -37,6 +37,8 @@
 #define MRAM_PEROVSKITE_SIZE (0x8000u)
 #define MRAM_CAMERA_ADDRESS (0x09D000u)
 #define MRAM_CAMERA_SIZE (0x61000u)
+#define MRAM_DISPLAY_BITMAP_ADDRESS (0x0FE000u)
+#define MRAM_DISPLAY_BITMAP_SIZE (0x2000u)
 
 typedef enum {
     MRAM_REGION_BURN_RECORD,    // main.c's burn wait progress
@@ -56,15 +58,23 @@ mram_status_t mram_map_init(void);
 mram_status_t mram_map_status(void);
 
 // Read or write `size` bytes at `offset` within `region`. Return false if the range doesn't fit in the region or the
-// transfer fails. Reads are a bitwise majority vote of the healthy chips, and fail if only two are healthy and they
-// disagree; writes go to every healthy chip, and return false only if some page reached none of them.
+// transfer fails. Reads are a bitwise majority vote of the healthy chips. If only two are healthy and they disagree,
+// there is no checksum to say which is right, so the whole range is read from one chip: an OK chip before a degraded
+// one, then the lowest-numbered, so repeated reads return the same copy. That copy is unchecked, so it is not written
+// back to the other chip. Writes go to every healthy chip, and return false only if some page reached none of them.
 bool mram_region_read(mram_region_t region, uint32_t offset, void *data, uint32_t size);
 bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, uint32_t size);
 
+// Checks data read from MRAM (e.g. against its stored CRC). Returns true if the data is good.
+typedef bool (*mram_copy_check_t)(const void *data, uint32_t size);
+
 // Read-only access to the bootloader's golden copy of stage 1 and the stage-2 copies (MRAM_BOOTLOADER_ADDR), for the
-// reflash task. `offset` is from FLASH_STAGE1_ADDR; `size` must be a multiple of 256. Returns false if the range is
-// outside the copy or the voted read fails. PVDXos never writes the copy: only the bootloader's MRAM refresh does.
-bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size);
+// reflash task. `offset` is from FLASH_STAGE1_ADDR; `size` must be a multiple of 256. The voted read is used if it
+// passes `valid`; otherwise each chip is tried on its own and the first one whose copy passes is used, so a vote that
+// can't decide (two chips that disagree) or decides wrong still finds a good copy. A chip whose copy fails is marked
+// degraded. Returns false if the range is outside the copy or no copy passes. PVDXos never writes the copy: only the
+// bootloader's MRAM refresh does.
+bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size, mram_copy_check_t valid);
 
 /*
  * Records: a payload of `size` bytes saved at `offset` within `region` with its size and a CRC, taking up
@@ -84,7 +94,8 @@ bool mram_record_load(mram_region_t region, uint32_t offset, void *payload, uint
 /*
  * Finds the payload of a record saved with mram_record_save(), for a record too big to load into RAM at once: its
  * bytes can be read in pieces with mram_region_read() from *p_payload_offset within `region`. Returns false if the
- * record's header doesn't hold `size`. Only the header on the chip mram_region_read() reads is checked, not the CRC.
+ * record's header doesn't hold `size`. Only the header mram_region_read() returns (the voted one, or one chip's when
+ * two chips disagree) is checked, not the CRC.
  */
 bool mram_record_payload_offset(mram_region_t region, uint32_t offset, uint32_t size, uint32_t *p_payload_offset);
 
