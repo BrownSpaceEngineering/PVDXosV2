@@ -26,14 +26,40 @@
     #define MOCK_RAD_TO_DEG (180.0 / MOCK_PI)
     #define MOCK_EARTH_MU_KM3_S2 398600.8
 
+    // Every MOCK_* setting below can be overridden at build time, e.g.
+    //   make dev PLANT_SIM=1 MOCK_DEFS="-DMOCK_SEED=7u -DMOCK_INC_DEG=51.6 -DMOCK_RUN_ORBITS=6"
+    // which is how adcs-c tools/pvdxos/board_run.py runs one Monte Carlo case per flash.
+
     // Initial orbit (the Simulink asbCubeSat harness's: a = 7021 km, e = 1e-5, i = 60 deg, RAAN = 137 deg,
     // argp = 349.1886 deg), but at 2026-11-01 00:00 UTC, since set_utc() rejects anything before 2026
-    #define MOCK_SEMI_MAJOR_AXIS_KM 7021.0
+    #ifndef MOCK_SEMI_MAJOR_AXIS_KM
+        #define MOCK_SEMI_MAJOR_AXIS_KM 7021.0
+    #endif
+    #ifndef MOCK_INC_DEG
+        #define MOCK_INC_DEG 60.0
+    #endif
     #define MOCK_EPOCH_JD 2461345.5
 
     // Initial tumble, in deg/s about [1, -1, 1] / sqrt(3), so B-dot has something to detumble before pointing
-    #define MOCK_INITIAL_RATE_DEG_S 1.0
-    #define MOCK_SEED 1u
+    #ifndef MOCK_INITIAL_RATE_DEG_S
+        #define MOCK_INITIAL_RATE_DEG_S 1.0
+    #endif
+    #ifndef MOCK_SEED
+        #define MOCK_SEED 1u
+    #endif
+
+    // Run length in orbits. After it, the plant stops and the "MOCK_DONE" score line is logged every few seconds
+    // (repeated because RTT drops lines when its buffer is full). 0 = run forever, as before.
+    #ifndef MOCK_RUN_ORBITS
+        #define MOCK_RUN_ORBITS 0.0
+    #endif
+
+    // Pointing requirement for the availability score (deg), as plant_sim's avail15
+    #define MOCK_POINT_LIMIT_DEG 15.0
+    // p95 histogram: 0.25 deg bins up to 180 deg
+    #define MOCK_HIST_BIN_DEG 0.25
+    #define MOCK_HIST_BINS 720
+    #define MOCK_DONE_LOG_PERIOD_TICKS 50
 
     // How many plant ticks (PLANT_DT each) between summary logs
     #define MOCK_LOG_PERIOD_TICKS 10
@@ -51,11 +77,26 @@ static uint32_t tick = 0;
 static uint32_t uplinks = 0;
 static uint32_t pointing_ticks = 0;
 
+// Score, with the same definitions as adcs-c tools/plant_sim.c's SUMMARY lines: 1 Hz samples over the settled window
+// (from one orbit after the first hand-off to the end); avail = fraction of samples pointing with nadir error under
+// the limit; nadir_*_pt = nadir error over the samples that are pointing.
+static double orbit_period_s = 0.0;
+static double t_handoff_s = NAN;
+static uint32_t n_settled = 0;
+static uint32_t n_good = 0;
+static uint32_t n_pointing = 0;
+static double nadir_sum_sq = 0.0;
+static double nadir_max_deg = 0.0;
+static double pos_err_max_km = 0.0;
+static uint32_t nadir_hist[MOCK_HIST_BINS];
+static uint32_t step_ms_max = 0;
+static bool run_done = false;
+
 /* ---------- LOGGING HELPERS ---------- */
 
 // SEGGER_RTT_printf has no %f, so values are logged as fixed point with 3 decimals, written into one of a few
 // rotating buffers so that one log call can format several. Only the ADCS task logs from here.
-    #define FIX3_BUFFERS 8
+    #define FIX3_BUFFERS 12 // log_done() formats 10 values in one call
     #define FIX3_LEN 16
 
 static const char *fix3(const double x) {
@@ -146,7 +187,7 @@ void adcs_mock_init(void) {
     const double a = MOCK_SEMI_MAJOR_AXIS_KM;
     cfg.tle_mean[0] = (float)(sqrt(MOCK_EARTH_MU_KM3_S2 / (a * a * a)) * 86400.0 / (2.0 * MOCK_PI));
     cfg.tle_mean[1] = 1e-5f;
-    cfg.tle_mean[2] = (float)(60.0 / MOCK_RAD_TO_DEG);
+    cfg.tle_mean[2] = (float)(MOCK_INC_DEG / MOCK_RAD_TO_DEG);
     cfg.tle_mean[3] = (float)(137.0 / MOCK_RAD_TO_DEG);
     cfg.tle_mean[4] = (float)(349.1886 / MOCK_RAD_TO_DEG);
     cfg.tle_mean[5] = 0.0f;
@@ -160,9 +201,11 @@ void adcs_mock_init(void) {
         cfg.w0_body_rad_s[i] = MOCK_INITIAL_RATE_DEG_S / MOCK_RAD_TO_DEG * (i == 1 ? -1.0 : 1.0) / sqrt(3.0);
     }
     cfg.seed = MOCK_SEED;
+    orbit_period_s = 2.0 * MOCK_PI * sqrt(a * a * a / MOCK_EARTH_MU_KM3_S2);
 
-    info("adcs mock: initializing plant (a = %d km, i = 60 deg, |w0| = %d deg/s, seed %u, worst case %d)\n", (int)MOCK_SEMI_MAJOR_AXIS_KM,
-         (int)MOCK_INITIAL_RATE_DEG_S, (unsigned)MOCK_SEED, cfg.worst_case);
+    info("adcs mock: initializing plant (a = %s km, i = %s deg, |w0| = %s deg/s, seed %u, worst case %d, run %s orbits)\n",
+         fix3(MOCK_SEMI_MAJOR_AXIS_KM), fix3(MOCK_INC_DEG), fix3(MOCK_INITIAL_RATE_DEG_S), (unsigned)MOCK_SEED, cfg.worst_case,
+         fix3(MOCK_RUN_ORBITS));
     if (plant_init(&plant, &cfg) != 0) {
         fatal("adcs mock: plant_init failed (bad initial TLE?)\n");
     }
@@ -215,7 +258,70 @@ status_t adcs_mock_get_time(int *const unix_time, int *const jd_scalar, float *c
     return SUCCESS;
 }
 
+static double nadir_p95_deg(void) {
+    if (n_pointing == 0u) {
+        return NAN;
+    }
+    const uint32_t target = (uint32_t)ceil(0.95 * (double)n_pointing);
+    uint32_t seen = 0;
+    for (size_t i = 0; i < MOCK_HIST_BINS; i++) {
+        seen += nadir_hist[i];
+        if (seen >= target) {
+            return (double)(i + 1u) * MOCK_HIST_BIN_DEG; // upper edge of the bin: never optimistic
+        }
+    }
+    return 180.0;
+}
+
+static void log_done(void) {
+    info("MOCK_DONE seed=%u inc_deg=%s alt_km=%s w0=%s orbits=%s handoff_s=%s avail15=%s nadir_rms_pt=%s nadir_p95_pt=%s "
+         "nadir_max_pt=%s pos_err_max_km=%s resets=%d n_settled=%lu uplinks=%lu step_ms_max=%lu\n",
+         (unsigned)MOCK_SEED, fix3(MOCK_INC_DEG), fix3(MOCK_SEMI_MAJOR_AXIS_KM - 6378.137), fix3(MOCK_INITIAL_RATE_DEG_S),
+         fix3(MOCK_RUN_ORBITS), fix3(t_handoff_s), fix3(n_settled ? (double)n_good / (double)n_settled : NAN),
+         fix3(n_pointing ? sqrt(nadir_sum_sq / (double)n_pointing) : NAN), fix3(nadir_p95_deg()),
+         fix3(n_pointing ? nadir_max_deg : NAN), fix3(pos_err_max_km), body_get_filter_resets(), (unsigned long)n_settled,
+         (unsigned long)uplinks, (unsigned long)step_ms_max);
+}
+
+// One 1 Hz score sample (called every 10 plant ticks)
+static void score(const plant_truth_t *const truth) {
+    const bool pointing = body_is_pointing();
+    if (pointing && isnan(t_handoff_s)) {
+        t_handoff_s = truth->t_s;
+    }
+    const double pos = position_error_km(truth);
+    if (isfinite(pos) && pos > pos_err_max_km) {
+        pos_err_max_km = pos;
+    }
+    if (isnan(t_handoff_s) || truth->t_s < t_handoff_s + orbit_period_s) {
+        return;
+    }
+    const double e = nadir_error_deg(truth);
+    n_settled++;
+    if (pointing && e < MOCK_POINT_LIMIT_DEG) {
+        n_good++;
+    }
+    if (pointing) {
+        n_pointing++;
+        nadir_sum_sq += e * e;
+        nadir_max_deg = e > nadir_max_deg ? e : nadir_max_deg;
+        const size_t bin = (size_t)(e / MOCK_HIST_BIN_DEG);
+        nadir_hist[bin < MOCK_HIST_BINS ? bin : MOCK_HIST_BINS - 1u]++;
+    }
+}
+
 void adcs_mock_step(const float *const currents, const TickType_t step_ticks) {
+    const uint32_t step_ms = (uint32_t)(step_ticks * 1000u / configTICK_RATE_HZ);
+    step_ms_max = step_ms > step_ms_max ? step_ms : step_ms_max;
+
+    if (run_done) {
+        // The run is over: the plant is frozen, and the score is repeated in case RTT dropped it
+        if (++tick % MOCK_DONE_LOG_PERIOD_TICKS == 0u) {
+            log_done();
+        }
+        return;
+    }
+
     plant_step(&plant, currents);
     tick++;
 
@@ -229,6 +335,12 @@ void adcs_mock_step(const float *const currents, const TickType_t step_ticks) {
 
     plant_truth_t truth;
     plant_get_truth(&plant, &truth);
+    score(&truth);
+    if (MOCK_RUN_ORBITS > 0.0 && truth.t_s >= MOCK_RUN_ORBITS * orbit_period_s) {
+        run_done = true;
+        log_done();
+        return;
+    }
     const double *const w = truth.w_body_rad_s;
     const double rate_deg_s = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]) * MOCK_RAD_TO_DEG;
 

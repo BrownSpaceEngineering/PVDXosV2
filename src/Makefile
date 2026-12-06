@@ -43,6 +43,8 @@ ifeq ($(PLANT_SIM),1)
     endif
     SRCS += $(ADCS_DIR)/src/plant.c $(ADCS_DIR)/src/tle_fit.c
     CFLAGS += -DPLANT_SIM
+    # Optional per-run plant settings for adcs_mock.c, e.g. MOCK_DEFS="-DMOCK_SEED=7u -DMOCK_RUN_ORBITS=6"
+    CFLAGS += $(MOCK_DEFS)
     BUILD_TAGS += plant_sim
 endif
 
