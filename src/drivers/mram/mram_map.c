@@ -94,21 +94,44 @@ mram_status_t mram_map_init(void) {
     return init_status;
 }
 
+/*
+ * Reads all of [address, address + size) from one chip, for when two chips are left and they disagree. Nothing here
+ * has a checksum, so there is no way to tell which copy is right: take a chip that has never been caught with wrong
+ * data (OK) before a degraded one, and the lowest-numbered of those, so repeated reads keep returning the same copy.
+ * The copy is unchecked, so it is not written back to the other chip and neither chip is marked degraded. Returns
+ * true on success. Callers hold the lock.
+ */
+static bool read_one_chip(uint32_t address, uint8_t *data, uint32_t size) {
+    static const uint8_t preferred_states[] = {MRAM_STATE_OK, MRAM_STATE_DEGRADED};
+    for (uint8_t i = 0; i < sizeof(preferred_states); i++) {
+        for (uint8_t mram = 1; mram <= MRAM_CHIP_COUNT; mram++) {
+            // Re-read the status each time: a chip whose read fails is marked failed by the driver.
+            if (get_mram_state(mram_get_status(), mram) == preferred_states[i] && !mram_read_module(mram, address, data, size)) {
+                warning("mram: chips disagree at 0x%lx with no third to vote; using MRAM%u unchecked\n", (unsigned long)address, mram);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The driver votes over whole 256-byte pages, so read any size as whole pages plus, for the remainder, the last
-// 256 bytes ending at `address + size` (all PVDXos regions start well past address 256). Returns true on success.
-// Callers hold the lock.
+// 256 bytes ending at `address + size` (all PVDXos regions start well past address 256). If the vote can't decide
+// (two chips that disagree), the whole range is read from one chip instead. Returns true on success. Callers hold the
+// lock.
 static bool read_any_size(uint32_t address, uint8_t *data, uint32_t size) {
     static uint8_t tail[MRAM_PAGE_BYTES];
+    bool replicas_differ = false;
     uint32_t whole = size - size % MRAM_PAGE_BYTES;
-    if (whole > 0u && mram_read_bytes(address, data, whole, NULL)) {
-        return false;
+    if (whole > 0u && mram_read_bytes(address, data, whole, &replicas_differ)) {
+        return replicas_differ && read_one_chip(address, data, size);
     }
     uint32_t rest = size - whole;
     if (rest == 0u) {
         return true;
     }
-    if (mram_read_bytes(address + size - MRAM_PAGE_BYTES, tail, MRAM_PAGE_BYTES, NULL)) {
-        return false;
+    if (mram_read_bytes(address + size - MRAM_PAGE_BYTES, tail, MRAM_PAGE_BYTES, &replicas_differ)) {
+        return replicas_differ && read_one_chip(address, data, size);
     }
     memcpy(data + whole, tail + MRAM_PAGE_BYTES - rest, rest);
     return true;
