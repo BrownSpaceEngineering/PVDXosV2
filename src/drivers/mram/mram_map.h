@@ -58,8 +58,10 @@ mram_status_t mram_map_init(void);
 mram_status_t mram_map_status(void);
 
 // Read or write `size` bytes at `offset` within `region`. Return false if the range doesn't fit in the region or the
-// transfer fails. Reads are a bitwise majority vote of the healthy chips, and fail if only two are healthy and they
-// disagree; writes go to every healthy chip, and return false only if some page reached none of them.
+// transfer fails. Reads are a bitwise majority vote of the healthy chips. If only two are healthy and they disagree,
+// there is no checksum to say which is right, so the whole range is read from one chip: an OK chip before a degraded
+// one, then the lowest-numbered, so repeated reads return the same copy. That copy is unchecked, so it is not written
+// back to the other chip. Writes go to every healthy chip, and return false only if some page reached none of them.
 bool mram_region_read(mram_region_t region, uint32_t offset, void *data, uint32_t size);
 bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, uint32_t size);
 
@@ -92,7 +94,8 @@ bool mram_record_load(mram_region_t region, uint32_t offset, void *payload, uint
 /*
  * Finds the payload of a record saved with mram_record_save(), for a record too big to load into RAM at once: its
  * bytes can be read in pieces with mram_region_read() from *p_payload_offset within `region`. Returns false if the
- * record's header doesn't hold `size`. Only the header on the chip mram_region_read() reads is checked, not the CRC.
+ * record's header doesn't hold `size`. Only the header mram_region_read() returns (the voted one, or one chip's when
+ * two chips disagree) is checked, not the CRC.
  */
 bool mram_record_payload_offset(mram_region_t region, uint32_t offset, uint32_t size, uint32_t *p_payload_offset);
 
