@@ -2,10 +2,6 @@
 
 Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in `src/tasks/uhf_radio/uhf_radio_main.c`.
 
-## ADCS
-- `OPERATION_SET_KEPLER_COEFF` / `OPERATION_ADCS_UPDATE_PARAMS` are stubs: load from `MRAM_REGION_ADCS_UPLINK` and apply.
-- `OPERATION_SET_UNIX_TIME` (UHF task, every ground packet) is a stub: decide whether it should set UTC.
-
 ## Data to downlink
 - Camera task uses `capture_rtt()`; switch to `capture_mram()`.
 - `PEROVSKITE_LOG_ONLY` is defined, so sweeps aren't saved to MRAM.
@@ -25,7 +21,8 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - `TRANSMIT_ON_OFF` is a backup for the PUSP transmit flags; its byte is assumed 1 = on, 0 = off (TODO(temp)). Confirm with the sheet.
 - Sheet gives no handling for Set ADCS opmode.
 - Enable/disable device rejects states other than 0/1; confirm.
-- ADCS parameters: device rotation encoding (3 bytes for two matrices?), flag bit order (assumed MSB-first), B-dot override / dipole duration ("1(?) hour").
+- ADCS_UPDATE_PARAMS is the 36-byte TLE only (main's format). The sheet's device rotation / flip current / B-dot override / dipole fields are instead two NEW uplink types, `SET_ADCS_CONFIG` (13, 8 bytes) and `ADCS_OVERRIDE` (14, 3 bytes), formats in `uplink_parse.h`. Not on the uplink sheet yet: the ground software and sheet must adopt the same numbers and layouts.
+- `SET_KEPLER_COEFF` is ignored with a log line: ADCS takes a TLE.
 - Enable/disable device: to be done through the device mock system. Ignored for now.
 - Set power mode (u16: 0 = AUTO, 1 = FORCE_LOW, 2 = FORCE_HIGH) sets the same power override as the PUSP power bits, but only once the pass ends, so a FORCE_HIGH sent this way can't get the pass it's sent in. Confirm the values with the sheet.
 - Take IV curve sets the sweep's sampling resolution (steps per pixel, 2-64). Kept in RAM only, so it goes back to 64 on reboot; decide whether to save it to MRAM.
@@ -63,7 +60,7 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - On a UHF-only pass, images and perovskite sweeps come down on UHF (VCs 0 and 1).
 
 ## Time
-- After reboot, UTC is restored from the last save, so it lags.
+- After reboot, UTC is restored from the last save, so it lags. ADCS doesn't trust it: no pointing until the next ground packet sets the time (beacon flag `TEL_ADCS_FLAG_TIME_FROM_GROUND`).
 - Sweeps taken before UTC is set keep timestamp 0.
 
 ## Testing

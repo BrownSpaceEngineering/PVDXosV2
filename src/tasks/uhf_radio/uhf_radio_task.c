@@ -17,6 +17,7 @@
 #include "spp.h"
 #include "state_machine.h"
 #include "task_list.h"
+#include "tasks/adcs/adcs_task.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
 
@@ -218,12 +219,9 @@ static void uhf_rx_classify(uhf_rx_t *out) {
             return;
         }
 
-        // Only trust the time once the packet is known to be from the ground station
-        command_t cmd = (command_t){.target = p_adcs_task,
-                                    .data = {.timestamp = packet_view.secondary_header.timestamp},
-                                    .data_type = CMD_DATA_TIMESTAMP,
-                                    .operation = OPERATION_SET_UNIX_TIME,
-                                    .result = SUCCESS};
+        // Only trust the time once the packet is known to be from the ground station. ADCS treats time set this way as
+        // ground time (it may point again after a reboot); ADCS_SET_UTC must only ever carry ground time
+        command_t cmd = get_adcs_set_utc_command(packet_view.secondary_header.timestamp);
         enqueue_command(&cmd);
     }
 

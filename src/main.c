@@ -336,7 +336,7 @@ static void log_boot_record(void) {
     record->magic = 0u;
 }
 
-int main(void) {
+void pvdx_main(void) {
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
     /* Initializes MCU, drivers and middleware */
@@ -537,4 +537,10 @@ int main(void) {
     // Start the scheduler
     vTaskStartScheduler();
     fatal("vTaskStartScheduler Returned! -- Should never happen!\n");
+}
+
+// Thin wrapper so debuggers can break on pvdx_main without matching every bootloader's main().
+int main(void) {
+    pvdx_main();
+    return 0;
 }

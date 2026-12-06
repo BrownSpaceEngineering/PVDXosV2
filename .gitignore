@@ -68,3 +68,6 @@ bootloader/src/stage1_flash.ld
 
 # Python bytecode from scripts/
 __pycache__/
+
+# generated per run by adcs-c tools/pvdxos/board_run.py
+src/tasks/adcs/adcs_mock_args.h

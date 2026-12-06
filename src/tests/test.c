@@ -885,10 +885,27 @@ void test_telemetry_downlink(void) {
     downlink.adcs.flags = TEL_ADCS_FLAG_POINTING | TEL_ADCS_FLAG_IN_SUNLIGHT;
     downlink.adcs.filter_resets = 0x0102;
     downlink.adcs.tle_epoch_unix_time = 0xCAFEF00D;
-    downlink.adcs.rejects.gyro_stuck = 0x1234;
-    downlink.adcs.rejects.pd_failing_mask[2] = 0x03;
-    downlink.adcs.rejects.orbit_fail_reason = 6;
-    downlink.adcs.rejects.gyro_fail_streak = 0xBEEF;
+    downlink.adcs.rej_gyro_stuck = 0x0102;
+    downlink.adcs.rej_bad_dt = 0xFFFF;
+    downlink.adcs.rej_pd_total = 0x1234;
+    downlink.adcs.pd_failing_mask = (1u << 17) | (1u << 10) | 1u; // photodiodes 17, 10 and 0
+    downlink.adcs.tle_accepted = 3;
+    downlink.adcs.tle_rejected = 1;
+    downlink.adcs.tle_last_reject = 2;
+    downlink.adcs.orbit_fail_streak = 0xABCD;
+    downlink.adcs.orbit_fail_reason = 4;
+    downlink.adcs.gyro_fail_streak = 7;
+    downlink.adcs.mag_bias_nT[0] = 1;
+    downlink.adcs.mag_bias_nT[1] = -2;
+    downlink.adcs.mag_bias_nT[2] = 0x1234;
+    downlink.adcs.flags2 = TEL_ADCS_FLAG2_MAG_BIAS_APPLIED;
+    downlink.adcs.coil_config = TEL_ADCS_COIL_ENABLED_Y | TEL_ADCS_COIL_REVERSED_X | TEL_ADCS_COIL_REVERSED_Y | TEL_ADCS_COIL_REVERSED_Z;
+    downlink.adcs.mag_map[0] = 1;
+    downlink.adcs.mag_map[1] = -2;
+    downlink.adcs.mag_map[2] = 3;
+    downlink.adcs.gyro_map[0] = -3;
+    downlink.adcs.gyro_map[1] = 2;
+    downlink.adcs.gyro_map[2] = -1;
     downlink.command_timestamps[15] = 0xCAFEBABE;
     downlink.mram.status = 0x39;
     downlink.os_errors.error_timestamps[7] = 0x11223344;
@@ -904,12 +921,20 @@ void test_telemetry_downlink(void) {
     uint8_t expected_sband[] = {TEL_DEVICE_STATUS_BROKEN, 0xDE, 0xAD, 0xBE, 0xEF};
     // ADCS opmode, flags, filter resets and TLE epoch, after its 15 floats
     uint8_t expected_adcs_tail[] = {0x01, 0x09, 0x01, 0x02, 0xCA, 0xFE, 0xF0, 0x0D};
-    // ADCS sensor and orbit checks, right after the TLE epoch
-    uint8_t expected_adcs_rejects[] = {0x12, 0x34, 0,    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 9 uint16 counts, gyro stuck first
-                                       0x00, 0x00, 0x03,                                              // photodiode failing mask
-                                       0,    0,    0,                                                 // TLE accepted, rejected, last reason
-                                       0x00, 0x00, 0x06,                                              // orbit fail streak, reason
-                                       0xBE, 0xEF};                                                   // gyro fail streak
+    // ADCS rejects, right after the TLE epoch: 9 uint16 counters, the 3-byte photodiode mask, TLE accepted / rejected /
+    // last reason, orbit fail streak and reason, gyro fail streak (29 bytes)
+    uint8_t expected_adcs_rejects[] = {0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // gyro stuck .. mag nan
+                                       0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x12, 0x34,             // gated, null, bad dt, pd total
+                                       0x02, 0x04, 0x01,                                           // photodiode mask
+                                       0x03, 0x01, 0x02,                                           // TLE accepted, rejected, reason
+                                       0xAB, 0xCD, 0x04,                                           // orbit fail streak, reason
+                                       0x00, 0x07};                                                // gyro fail streak
+    // ADCS calibration and configuration, right after the rejects: hard-iron estimate (3 int16 nT), flags2, coil config,
+    // magnetometer and gyro maps (3 int8 each), then the 2 reserved bytes (16 bytes, ending the ADCS section)
+    uint8_t expected_adcs_config[] = {0x00, 0x01, 0xFF, 0xFE, 0x12, 0x34, // mag bias 1, -2, 0x1234 nT
+                                      0x01, 0x3A,                         // flags2 (bias applied), coil config
+                                      0x01, 0xFE, 0x03, 0xFD, 0x02, 0xFF, // mag map 1 -2 3, gyro map -3 2 -1
+                                      0x00, 0x00};                        // reserved
 
     test_log("telemetry downlink serialize test:\n");
     memset(buf, 0xEE, sizeof(buf)); // nonzero, so we can tell the spare bytes were zeroed
@@ -924,13 +949,18 @@ void test_telemetry_downlink(void) {
                     "downlink last transition time (uint32)\n");
     PVDX_ASSERT_MSG(memcmp(&buf[277], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
     PVDX_ASSERT_MSG(memcmp(&buf[285], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
-    PVDX_ASSERT_MSG(buf[374] == 0xCA && buf[375] == 0xFE && buf[376] == 0xBA && buf[377] == 0xBE,
+    PVDX_ASSERT_MSG(memcmp(&buf[314], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
+    // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
+    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 217 && TEL_DOWNLINK_OFF_COMMANDS == 330 && TEL_DOWNLINK_OFF_MRAM == 394 &&
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 431 && TEL_DOWNLINK_USED_SIZE == 471,
+                    "downlink layout table\n");
+    PVDX_ASSERT_MSG(buf[390] == 0xCA && buf[391] == 0xFE && buf[392] == 0xBA && buf[393] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
-    PVDX_ASSERT_MSG(buf[378] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[451] == 0x11 && buf[452] == 0x22 && buf[453] == 0x33 && buf[454] == 0x44, "downlink last os error timestamp\n");
+    PVDX_ASSERT_MSG(buf[394] == 0x39, "downlink mram status (1 byte)\n");
+    PVDX_ASSERT_MSG(buf[467] == 0x11 && buf[468] == 0x22 && buf[469] == 0x33 && buf[470] == 0x44, "downlink last os error timestamp\n");
 
     bool spare_zeroed = true;
-    for (size_t i = 455; i < TELEMETRY_DOWNLINK_SIZE; i++) {
+    for (size_t i = 471; i < TELEMETRY_DOWNLINK_SIZE; i++) {
         spare_zeroed = spare_zeroed && buf[i] == 0;
     }
     PVDX_ASSERT_MSG(spare_zeroed, "downlink spare bytes zeroed\n");
@@ -959,10 +989,10 @@ void test_telemetry_downlink(void) {
     #define TEL_OFF_STATE_HISTORY 174
     #define TEL_OFF_TRANSITION_TIMES 182
     #define TEL_OFF_STATE_INPUTS 214
-    #define TEL_OFF_ADCS 217         // position, attitude, gyro bias, covariance diagonal, then opmode, flags, filter resets, TLE epoch
-    #define TEL_OFF_ADCS_REJECTS 285 // sensor and orbit checks, 29 bytes
-    #define TEL_OFF_COMMANDS 314
-    #define TEL_OFF_MRAM 378 // status, reflash count, reflash timestamps
+    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 217: position, attitude, gyro bias, covariance diag, opmode, ...
+    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 285: sensor and orbit checks, 29 bytes
+    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 330
+    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 394: status, reflash count, reflash timestamps
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {
@@ -1052,8 +1082,8 @@ void test_telemetry_setters(void) {
     };
     adcs.position[0] = -2.5f;
     adcs.covariance_diag[5] = 0.15625f;
-    adcs.rejects.pd_rejects_total = 0xABCD;
-    adcs.rejects.gyro_fail_streak = 0x0007;
+    adcs.rej_pd_total = 0xABCD;
+    adcs.gyro_fail_streak = 0x0007;
     telemetry_update_adcs_data(&adcs);
 
     // A good capture, then a failed one, which must be what's sent
@@ -1180,17 +1210,15 @@ void test_uplink_parse(void) {
     // timestamp 0x01020304
 
     // Seven commands: take IV curve with sampling resolution 64, kepler coefficients {97.5, 120.25, 2^-10, -45.5, 270,
-    // 15.0625}, ADCS parameters (epoch JD 2461357.25, {3.75, -0.5, 0.15625, 1, -2.5, 15.0625}, B* 2^-13, rotation
-    // {1, -2, 3}, flags 0xA8: flip x and z, dipole off), enable device 8 (display), reboot 1, send photo -2,
-    // transmit on/off 0
-    uint8_t multi[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x77, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00,
-                       0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x18, 0x42, 0xC3,
-                       0x00, 0x00, 0x42, 0xF0, 0x80, 0x00, 0x3A, 0x80, 0x00, 0x00, 0xC2, 0x36, 0x00, 0x00, 0x43, 0x87, 0x00,
-                       0x00, 0x41, 0x71, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x28, 0x41, 0x42, 0xC7, 0x56, 0xA0, 0x00,
-                       0x00, 0x00, 0x40, 0x70, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00, 0x3F, 0x80, 0x00,
-                       0x00, 0xC0, 0x20, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x39, 0x00, 0x00, 0x00, 0x01, 0xFE, 0x03, 0xA8,
-                       0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x01, 0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00,
-                       0x07, 0x00, 0x00, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0xFE, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00};
+    // 15.0625}, ADCS parameters (epoch JD 2461357.25, {3.75, -0.5, 0.15625, 1, -2.5, 15.0625}, B* 2^-13), enable device 8
+    // (display), reboot 1, send photo -2, transmit on/off 0
+    uint8_t multi[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x73, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00,
+                       0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x18, 0x42, 0xC3, 0x00, 0x00, 0x42, 0xF0,
+                       0x80, 0x00, 0x3A, 0x80, 0x00, 0x00, 0xC2, 0x36, 0x00, 0x00, 0x43, 0x87, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x00,
+                       0x0B, 0x00, 0x00, 0x00, 0x24, 0x41, 0x42, 0xC7, 0x56, 0xA0, 0x00, 0x00, 0x00, 0x40, 0x70, 0x00, 0x00, 0xBF, 0x00,
+                       0x00, 0x00, 0x3E, 0x20, 0x00, 0x00, 0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x39,
+                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x01, 0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x01,
+                       0x00, 0x07, 0x00, 0x00, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0xFE, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00};
     static uplink_packet_t packet; // static so it doesn't use up the test's stack
     bool err;
 
@@ -1221,11 +1249,6 @@ void test_uplink_parse(void) {
                         same_float(adcs->argument_of_perigee, 1.0f) && same_float(adcs->mean_anomaly, -2.5f) &&
                         same_float(adcs->mean_motion, 15.0625f) && same_float(adcs->bstar, 0.0001220703125f),
                     "multi adcs parameters\n");
-    PVDX_ASSERT_MSG(adcs->device_rotation[0] == 1 && adcs->device_rotation[1] == -2 && adcs->device_rotation[2] == 3,
-                    "multi adcs device rotation\n");
-    PVDX_ASSERT_MSG(adcs->flip_magnetorquer_current[0] && !adcs->flip_magnetorquer_current[1] && adcs->flip_magnetorquer_current[2] &&
-                        !adcs->bdot_override && adcs->dipole_off,
-                    "multi adcs flags\n");
 
     PVDX_ASSERT_MSG(
         cmd[3].type == ENABLE_DISABLE_DEVICE && cmd[3].args.device_state.device == DISPLAY_ID && cmd[3].args.device_state.enabled,
@@ -1327,16 +1350,6 @@ void test_uplink_parse(void) {
     uint8_t bad_size[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                           0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x40};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_size, sizeof(bad_size)), "wrong command data size rejected\n");
-
-    // ADCS parameters with flags 0x14: B-dot override, plus reserved bit 2
-    uint8_t adcs_reserved[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x2E, 0x00, 0x01, 0x01, 0x02, 0x03, 0x04,
-                               0x00, 0x0B, 0x00, 0x00, 0x00, 0x28, 0x41, 0x42, 0xC7, 0x56, 0xA0, 0x00, 0x00, 0x00, 0x40, 0x70,
-                               0x00, 0x00, 0xBF, 0x00, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00, 0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20,
-                               0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x39, 0x00, 0x00, 0x00, 0x01, 0xFE, 0x03, 0x14};
-    PVDX_ASSERT_MSG(uplink_packet_parse(&packet, adcs_reserved, sizeof(adcs_reserved)), "adcs reserved flag bits rejected\n");
-    adcs_reserved[sizeof(adcs_reserved) - 1] = 0x10; // B-dot override only
-    err = uplink_packet_parse(&packet, adcs_reserved, sizeof(adcs_reserved));
-    PVDX_ASSERT_MSG(!err && packet.cmds[0].args.adcs_parameters.bdot_override, "adcs B-dot override\n");
 
     // Enable device 12, which is NUM_DEVICES
     uint8_t bad_device[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,

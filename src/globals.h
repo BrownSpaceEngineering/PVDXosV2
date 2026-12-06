@@ -110,9 +110,12 @@ typedef enum {
     OPERATION_TAKE_PHOTO, // unused: TAKE_PHOTO sets the student capture override (see uplink_commands.c)
 
     // ADCS Operations
-    OPERATION_SET_KEPLER_COEFF,   // No data: read from MRAM_REGION_ADCS_UPLINK (see uplink_parse.h)
-    OPERATION_SET_UNIX_TIME,      // data: uint32_t timestamp
-    OPERATION_ADCS_UPDATE_PARAMS, // No data: read from MRAM_REGION_ADCS_UPLINK (see uplink_parse.h)
+    OPERATION_SET_KEPLER_COEFF,   // unused: ADCS propagates a TLE with SGP4, so uplink_commands.c drops SET_KEPLER_COEFF
+    OPERATION_SET_UNIX_TIME,      // unused: the UHF task and SET_UNIX_TIME send OPERATION_ADCS_SET_UTC
+    OPERATION_SET_ADCS_OP_MODE,   // unused: SET_ADCS_OP_MODE sends OPERATION_ADCS_DO_POINT / OPERATION_ADCS_DETUMBLE_ONLY
+    OPERATION_ADCS_UPDATE_PARAMS, // No data: the uplinked TLE waits in the ADCS task (see adcs_uplink_tle())
+    OPERATION_ADCS_SET_CONFIG,    // CMD_DATA_ADCS_UPLINK: uplink_adcs_config_t's wire bytes, decoded by the ADCS task
+    OPERATION_ADCS_OVERRIDE,      // CMD_DATA_ADCS_UPLINK: uplink_adcs_override_t's wire bytes, decoded by the ADCS task
 
     // CFDP Operations
     OPERATION_CFDP_PUT, // data: cfdp_put_t cfdp_put. Cancels and timeouts are task notifications (see cfdp_task.h)
@@ -241,6 +244,7 @@ typedef union command_data {
     cfdp_put_t cfdp_put;
     input_update_data_t *state_input_update_data;
     uint32_t timestamp;
+    uint8_t adcs_uplink[8]; // An uplinked ADCS command's data, copied (see uplink_commands.c)
 } command_data_t;
 
 typedef enum {
@@ -252,7 +256,8 @@ typedef enum {
     CMD_DATA_PVDX_TASK,
     CMD_CFDP_PUT,
     CMD_STATE_INPUT_UPDATE,
-    CMD_DATA_TIMESTAMP
+    CMD_DATA_TIMESTAMP,
+    CMD_DATA_ADCS_UPLINK,
 } command_data_type_t;
 
 // A struct to represent a command that OS tasks can execute
