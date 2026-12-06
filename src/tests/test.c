@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ccsds/ccsds.h"
 #include "ccsds/spp.h"
 #include "ccsds/uslp.h"
 #include "cfdp/cfdp_pdu.h"
@@ -635,12 +636,14 @@ void test_uslp(void) {
     test_log("----- testing uslp -----\n");
 
     // All frames below have a valid FECF, so each rejection test fails for the reason it names
-    // rather than on the CRC. The CRCs were generated with CRC-16/CCITT-FALSE (Python's binascii.crc_hqx
-    // with a 0xFFFF preset), independently of uslp.c
+    // rather than on the CRC. The 4-octet FECFs were generated with the IEEE 802.3 CRC-32 (Python's
+    // zlib.crc32), stored most significant octet first, independently of uslp.c. Every frame the parser
+    // should accept carries our own SCID (CCSDS_SCID), since frames for other spacecraft are rejected
 
-    // SCID 0xABCD, VCID 5, MAP 3, expedited, 1-octet VC count of 0, rule 111, UPID 0, carrying an
+    // SCID 0x0001, destination, VCID 5, MAP 3, expedited, 1-octet VC count of 0, rule 111, UPID 0, carrying an
     // 8-byte space packet. These are exactly the bytes uslp_mapp_request builds for that packet
-    uint8_t basic[] = {0xCA, 0xBC, 0xD0, 0xA6, 0x00, 0x12, 0x81, 0x00, 0xE0, 0x08, 0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x08, 0x3B};
+    uint8_t basic[] = {0xC0, 0x00, 0x18, 0xA6, 0x00, 0x14, 0x81, 0x00, 0xE0, 0x08, 0x01,
+                       0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0xFD, 0xBF, 0x37, 0x37};
     uint8_t basic_payload[] = {0x08, 0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB};
     uslp_transfer_frame_view_t view;
     bool err;
@@ -649,8 +652,8 @@ void test_uslp(void) {
     err = uslp_transfer_frame_parse(&view, basic, sizeof(basic));
     PVDX_ASSERT_MSG(!err, "basic frame parse\n");
     PVDX_ASSERT_MSG(view.primary_header.version_num == USLP_TFVN, "basic version_num\n");
-    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == 0xABCD, "basic spacecraft_id\n");
-    PVDX_ASSERT_MSG(view.primary_header.src_or_dest == USLP_SCID_IS_SOURCE, "basic src_or_dest\n");
+    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == CCSDS_SCID, "basic spacecraft_id\n");
+    PVDX_ASSERT_MSG(view.primary_header.src_or_dest == USLP_SCID_IS_DESTINATION, "basic src_or_dest\n");
     PVDX_ASSERT_MSG(view.primary_header.virtual_channel_id == 5, "basic virtual_channel_id\n");
     PVDX_ASSERT_MSG(view.primary_header.map_id == 3, "basic map_id\n");
     PVDX_ASSERT_MSG(view.primary_header.end_of_frame_primary_header_flag == 0, "basic end_of_frame_primary_header_flag\n");
@@ -666,15 +669,15 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(view.datafield_len == sizeof(basic_payload), "basic datafield_len\n");
     PVDX_ASSERT_MSG(memcmp(view.datafield, basic_payload, sizeof(basic_payload)) == 0, "basic datafield contents\n");
 
-    // SCID 0xFFFF, destination, VCID 62, MAP 15, sequence controlled, protocol control command,
+    // SCID 0x0001, destination, VCID 62, MAP 15, sequence controlled, protocol control command,
     // 7-octet VC count of 0x00123456789ABCDE, rule 011, UPID 5, a 3-byte payload, and an OCF of 0xDEADBEEF
     test_log("uslp parse max-field frame test:\n");
-    uint8_t max[] = {0xCF, 0xFF, 0xFF, 0xDE, 0x00, 0x17, 0x4F, 0x12, 0x34, 0x56, 0x78, 0x9A,
-                     0xBC, 0xDE, 0x65, 0x11, 0x22, 0x33, 0xDE, 0xAD, 0xBE, 0xEF, 0x9D, 0x14};
+    uint8_t max[] = {0xC0, 0x00, 0x1F, 0xDE, 0x00, 0x19, 0x4F, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC,
+                     0xDE, 0x65, 0x11, 0x22, 0x33, 0xDE, 0xAD, 0xBE, 0xEF, 0x39, 0x19, 0x1C, 0xFB};
     uint8_t max_payload[] = {0x11, 0x22, 0x33};
     err = uslp_transfer_frame_parse(&view, max, sizeof(max));
     PVDX_ASSERT_MSG(!err, "max frame parse\n");
-    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == 0xFFFF, "max spacecraft_id\n");
+    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == CCSDS_SCID, "max spacecraft_id\n");
     PVDX_ASSERT_MSG(view.primary_header.src_or_dest == USLP_SCID_IS_DESTINATION, "max src_or_dest\n");
     PVDX_ASSERT_MSG(view.primary_header.virtual_channel_id == 62, "max virtual_channel_id\n");
     PVDX_ASSERT_MSG(view.primary_header.map_id == 15, "max map_id\n");
@@ -689,12 +692,12 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(view.datafield_len == sizeof(max_payload), "max datafield_len excludes OCF\n");
     PVDX_ASSERT_MSG(memcmp(view.datafield, max_payload, sizeof(max_payload)) == 0, "max datafield contents\n");
 
-    // SCID 0x1234, VCID 1, no VC count at all, and an empty data zone
+    // SCID 0x0001, source, VCID 1, no VC count at all, and an empty data zone
     test_log("uslp parse empty frame test:\n");
-    uint8_t empty[] = {0xC1, 0x23, 0x40, 0x20, 0x00, 0x09, 0x80, 0xE0, 0xD1, 0x4B};
+    uint8_t empty[] = {0xC0, 0x00, 0x10, 0x20, 0x00, 0x0B, 0x80, 0xE0, 0x4A, 0x4F, 0x20, 0x13};
     err = uslp_transfer_frame_parse(&view, empty, sizeof(empty));
     PVDX_ASSERT_MSG(!err, "empty frame parse\n");
-    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == 0x1234, "empty spacecraft_id\n");
+    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == CCSDS_SCID, "empty spacecraft_id\n");
     PVDX_ASSERT_MSG(view.primary_header.vc_frame_count_length == 0, "empty vc_frame_count_length\n");
     PVDX_ASSERT_MSG(view.primary_header.vc_frame_count == 0, "empty vc_frame_count\n");
     PVDX_ASSERT_MSG(view.datafield_len == 0, "empty datafield_len\n");
@@ -711,8 +714,8 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, basic, USLP_PRIMARY_HEADER_FIXED_SIZE - 1), "input shorter than header rejected\n");
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, basic, 0), "empty input rejected\n");
 
-    // Header claims a 7-octet VC count and an OCF, but the frame length only covers 10 octets
-    uint8_t too_short[] = {0xC0, 0x00, 0x00, 0x00, 0x00, 0x09, 0x0F, 0x00, 0xB4, 0xC0};
+    // Header claims a 7-octet VC count and an OCF, but the frame length only covers 11 octets
+    uint8_t too_short[] = {0xC0, 0x00, 0x10, 0x00, 0x00, 0x0A, 0x0F, 0x5B, 0xC1, 0x22, 0x6C};
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, too_short, sizeof(too_short)), "frame too short for its headers rejected\n");
 
     test_log("uslp parse FECF tests:\n");
@@ -723,7 +726,7 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, corrupted, sizeof(corrupted)), "corrupted data zone rejected\n");
 
     memcpy(corrupted, basic, sizeof(basic));
-    corrupted[1] ^= 0x10; // one bit of the spacecraft ID
+    corrupted[3] ^= 0x02; // one bit of the MAP ID (a spacecraft ID bit would be caught by the SCID check instead)
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, corrupted, sizeof(corrupted)), "corrupted header rejected\n");
 
     memcpy(corrupted, basic, sizeof(basic));
@@ -735,23 +738,29 @@ void test_uslp(void) {
     corrupted[0] &= 0x0F; // TFVN 0000 (a TM frame), which is checked before the FECF
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, corrupted, sizeof(corrupted)), "wrong TFVN rejected\n");
 
+    // Same as basic, but addressed to another spacecraft (SCID 0xABCD), with a valid FECF
+    uint8_t other_scid[] = {0xCA, 0xBC, 0xD8, 0xA6, 0x00, 0x14, 0x81, 0x00, 0xE0, 0x08, 0x01,
+                            0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x41, 0x28, 0x18, 0x77};
+    PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, other_scid, sizeof(other_scid)), "frame for another spacecraft rejected\n");
+
     // Same as basic, but with the End of Frame Primary Header flag set (a truncated frame)
-    uint8_t truncated[] = {0xCA, 0xBC, 0xD0, 0xA7, 0x00, 0x12, 0x81, 0x00, 0xE0, 0x08,
-                           0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x73, 0x5A};
+    uint8_t truncated[] = {0xC0, 0x00, 0x18, 0xA7, 0x00, 0x14, 0x81, 0x00, 0xE0, 0x08, 0x01,
+                           0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x60, 0xB0, 0xD6, 0x41};
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, truncated, sizeof(truncated)), "truncated frame rejected\n");
 
     // Same as basic, but with TFDZ construction rule 000, which needs a First Header Pointer
-    uint8_t rule_000[] = {0xCA, 0xBC, 0xD0, 0xA6, 0x00, 0x12, 0x81, 0x00, 0x00, 0x08, 0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x4F, 0xAC};
+    uint8_t rule_000[] = {0xC0, 0x00, 0x18, 0xA6, 0x00, 0x14, 0x81, 0x00, 0x00, 0x08, 0x01,
+                          0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0xC7, 0x89, 0xB6, 0xDC};
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, rule_000, sizeof(rule_000)), "TFDZ rule 000 rejected\n");
 
     // VC frame counts are module state that persists between calls, so these tests assume nothing
     // has sent on VCs 5-7 since boot. That holds because tests run before any task is started
     test_log("uslp mapp request rejection tests:\n");
-    uint32_t gmap_id = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | (5u << 4) | 3u;
-    uint32_t gmap_id_bad_tfvn = (0xABCDu << 10) | (5u << 4) | 3u;
-    uint32_t gmap_id_idle_vc = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | ((uint32_t)USLP_IDLE_ONLY_FRAME_INDEX << 4);
-    uint32_t gmap_id_vc6 = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | (6u << 4);
-    uint32_t gmap_id_vc7 = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | (7u << 4);
+    uint32_t gmap_id = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | (5u << 4) | 3u;
+    uint32_t gmap_id_bad_tfvn = ((uint32_t)CCSDS_SCID << 10) | (5u << 4) | 3u;
+    uint32_t gmap_id_idle_vc = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | ((uint32_t)USLP_IDLE_ONLY_FRAME_INDEX << 4);
+    uint32_t gmap_id_vc6 = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | (6u << 4);
+    uint32_t gmap_id_vc7 = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | (7u << 4);
     // Static so a full-size frame doesn't use up the test's stack
     static uint8_t sent[USLP_MAX_FRAME_SIZE];
     size_t sent_len;

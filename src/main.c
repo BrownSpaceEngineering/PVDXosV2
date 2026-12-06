@@ -466,6 +466,9 @@ void pvdx_main(void) {
 
     log_boot_record();
 
+    // Before the tests, which exercise the USLP transmit path and its mutex
+    ccsds_init();
+
 /* -------------------------------------- TESTS ---------------------------------------------- */
 #ifdef UNITTEST
     tests_run();
@@ -488,8 +491,6 @@ void pvdx_main(void) {
     wait_minutes_before(POST_BURN_STEP_MINUTES, "UHF beacons");
     burn_uhf_beacon();
 #endif
-
-    ccsds_init();
 
     // Initialize a mutex wrapping the shared PVDX task list struct
     task_list_mutex = xSemaphoreCreateMutexStatic(&task_list_mutex_buffer);
