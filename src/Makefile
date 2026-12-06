@@ -41,7 +41,7 @@ ifeq ($(PLANT_SIM),1)
     ifneq ($(filter release,$(MAKECMDGOALS)),)
         $(error PLANT_SIM can't be used for a release build)
     endif
-    SRCS += $(ADCS_DIR)/src/plant.c $(ADCS_DIR)/src/tle_fit.c
+    SRCS += $(ADCS_DIR)/src/plant.c $(ADCS_DIR)/src/plant_args.c $(ADCS_DIR)/src/tle_fit.c
     CFLAGS += -DPLANT_SIM
     # Optional per-run plant settings for adcs_mock.c, e.g. MOCK_DEFS="-DMOCK_SEED=7u -DMOCK_RUN_ORBITS=6"
     CFLAGS += $(MOCK_DEFS)

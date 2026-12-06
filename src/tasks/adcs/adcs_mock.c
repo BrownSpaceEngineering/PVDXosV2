@@ -18,6 +18,7 @@
     #include "globals.h"
     #include "libraries/adcs/include/body.h"
     #include "libraries/adcs/include/plant.h"
+    #include "libraries/adcs/include/plant_args.h"
     #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
     #include "logging.h"
     #include "tasks/adcs/adcs_task.h"
@@ -25,6 +26,15 @@
     #define MOCK_PI 3.14159265358979323846
     #define MOCK_RAD_TO_DEG (180.0 / MOCK_PI)
     #define MOCK_EARTH_MU_KM3_S2 398600.8
+
+    // A Monte Carlo run on the board (adcs-c tools/pvdxos/board_run.py): the script writes adcs_mock_args.h, which
+    // defines MOCK_ARGS, the run's plant settings as adcs-c plant_sim key=value pairs (the same string the laptop sims
+    // get for that run, parsed by the same adcs-c plant_args.c), and builds with MOCK_DEFS=-DMOCK_ARGS_FILE. Without
+    // it, the fixed case below runs.
+    #ifdef MOCK_ARGS_FILE
+        #include "tasks/adcs/adcs_mock_args.h"
+    #endif
+    #define MOCK_MAX_ARGS 96
 
     // Every MOCK_* setting below can be overridden at build time, e.g.
     //   make dev PLANT_SIM=1 MOCK_DEFS="-DMOCK_SEED=7u -DMOCK_INC_DEG=51.6 -DMOCK_RUN_ORBITS=6"
@@ -91,6 +101,17 @@ static double pos_err_max_km = 0.0;
 static uint32_t nadir_hist[MOCK_HIST_BINS];
 static uint32_t step_ms_max = 0;
 static bool run_done = false;
+
+// The run (from MOCK_ARGS, or the fixed MOCK_* case)
+static double run_orbits = MOCK_RUN_ORBITS;
+static unsigned long run_seed = MOCK_SEED;
+// Faults armed on pointing (plant_sim's arm_after_point_s): every fault time is relative to the moment the satellite
+// has pointed for arm_after_s in a row. Until then the plant runs with no faults; deferred holds them.
+static plant_config_t deferred;
+static double arm_after_s = 0.0;
+static double pointing_streak_s = 0.0;
+static bool armed = false;
+static bool last_detumble_only = false;
 
 /* ---------- LOGGING HELPERS ---------- */
 
@@ -177,10 +198,58 @@ static double position_error_km(const plant_truth_t *const truth) {
     return sqrt(dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2]) / 1000.0;
 }
 
+/* ---------- C LIBRARY STUBS ---------- */
+
+    #ifdef MOCK_ARGS_FILE
+// adcs-c plant_args.c reads numbers with newlib's strtod(), which links in newlib's stdio support, and that needs these
+// two system calls. Nothing here ever reads or writes a file, so they're never called; they only satisfy the linker.
+// PLANT_SIM Monte Carlo builds only (this file isn't compiled otherwise).
+int _read(int fd, char *buf, int len);
+int _write(int fd, const char *buf, int len);
+int _read(int fd, char *buf, int len) {
+    (void)fd;
+    (void)buf;
+    (void)len;
+    return -1;
+}
+int _write(int fd, const char *buf, int len) {
+    (void)fd;
+    (void)buf;
+    (void)len;
+    return -1;
+}
+    #endif
+
 /* ---------- PUBLIC FUNCTIONS ---------- */
 
 void adcs_mock_init(void) {
     plant_config_t cfg;
+    #ifdef MOCK_ARGS_FILE
+    static char args[] = MOCK_ARGS;
+    static const char *argv[MOCK_MAX_ARGS];
+    const int argc = plant_args_split(args, argv, MOCK_MAX_ARGS);
+    plant_run_opts_t opts;
+    const char *bad = NULL;
+    if (plant_args_parse(argc, argv, &cfg, &opts, &bad) != 0) {
+        fatal("adcs mock: bad run argument %s\n", bad != NULL ? bad : "?");
+    }
+    if (opts.start_before_eclipse_s > 0.0 || opts.rt_mode != 0) {
+        warning("adcs mock: eclipse-timed starts and retumbles aren't supported on the board, ignored\n");
+    }
+    orbit_period_s = plant_args_orbit_period_s(&opts);
+    run_orbits = opts.orbits;
+    run_seed = (unsigned long)opts.seed;
+    arm_after_s = opts.arm_after_point_s;
+    if (arm_after_s > 0.0) {
+        deferred = cfg;
+        plant_config_t off;
+        plant_default_config(&off);
+        cfg.faults = off.faults;
+        cfg.kick_on = false;
+    }
+    info("adcs mock: Monte Carlo run, %d plant settings, seed %lu, %s orbits, faults armed after %s s of pointing\n", argc,
+         run_seed, fix3(run_orbits), fix3(arm_after_s));
+    #else
     plant_default_config(&cfg);
 
     // Near-circular, so the osculating elements are close enough to SGP4 mean elements to start from
@@ -206,13 +275,14 @@ void adcs_mock_init(void) {
     info("adcs mock: initializing plant (a = %s km, i = %s deg, |w0| = %s deg/s, seed %u, worst case %d, run %s orbits)\n",
          fix3(MOCK_SEMI_MAJOR_AXIS_KM), fix3(MOCK_INC_DEG), fix3(MOCK_INITIAL_RATE_DEG_S), (unsigned)MOCK_SEED, cfg.worst_case,
          fix3(MOCK_RUN_ORBITS));
+    #endif
     if (plant_init(&plant, &cfg) != 0) {
         fatal("adcs mock: plant_init failed (bad initial TLE?)\n");
     }
     plant_ready = true;
 
     // UTC goes through the real command path, so the RTC-based clock is exercised too
-    command_t cmd = get_adcs_set_utc_command((uint32_t)lround((MOCK_EPOCH_JD - 2440587.5) * 86400.0));
+    command_t cmd = get_adcs_set_utc_command((uint32_t)lround((cfg.start_jd - 2440587.5) * 86400.0));
     exec_command_adcs(&cmd);
     if (cmd.result != SUCCESS) {
         warning("adcs mock: set UTC command failed: %d\n", cmd.result);
@@ -230,11 +300,24 @@ void adcs_mock_sense(float *const last_mag, float *const mag, float *const gyro,
     // The plant integrates exactly PLANT_DT per tick however long the step really took
     *dt = inputs.dt;
 
+    // A ground detumble-only / do-point command (the plant's detumble_only window), through the ADCS command queue
+    if (inputs.detumble_only != last_detumble_only) {
+        command_t mode = inputs.detumble_only ? get_adcs_detumble_only_command() : get_adcs_do_point_command();
+        if (enqueue_command(&mode) == SUCCESS) {
+            last_detumble_only = inputs.detumble_only;
+        }
+    }
+    // Ground events the board run doesn't model (adcs-c board_run.py doesn't send runs that have them)
+    if (inputs.reboot || inputs.map_event != 0 || inputs.coil_event != 0 || inputs.override_kind != 0 || inputs.skip_fsw) {
+        warning("adcs mock: plant event not supported on the board, ignored\n");
+    }
+
     // A ground uplink reaches the ADCS task the same way a real one will: as a set TLE command
     if (inputs.has_posn_update) {
         memcpy(uplinked_tle.mean, inputs.posn_update, sizeof(uplinked_tle.mean));
         uplinked_tle.bstar = inputs.bstar;
-        uplinked_tle.epoch_jd = inputs.tle_epoch_jd;
+        // A "no metadata" fault: the elements come without a usable epoch, which offer_tle() must reject
+        uplinked_tle.epoch_jd = inputs.no_metadata ? NAN : inputs.tle_epoch_jd;
         uplinks++;
 
         command_t cmd = get_adcs_set_tle_command(&uplinked_tle);
@@ -249,7 +332,8 @@ void adcs_mock_sense(float *const last_mag, float *const mag, float *const gyro,
 }
 
 status_t adcs_mock_get_time(int *const unix_time, int *const jd_scalar, float *const jd_frac) {
-    if (!plant_ready) {
+    // The plant's "time invalid" fault: the clock can't be read
+    if (!plant_ready || !inputs.time_valid) {
         return ERROR_NOT_READY;
     }
     *unix_time = inputs.unix_time;
@@ -274,10 +358,9 @@ static double nadir_p95_deg(void) {
 }
 
 static void log_done(void) {
-    info("MOCK_DONE seed=%u inc_deg=%s alt_km=%s w0=%s orbits=%s handoff_s=%s avail15=%s nadir_rms_pt=%s nadir_p95_pt=%s "
+    info("MOCK_DONE seed=%lu orbits=%s armed=%d handoff_s=%s avail15=%s nadir_rms_pt=%s nadir_p95_pt=%s "
          "nadir_max_pt=%s pos_err_max_km=%s resets=%d n_settled=%lu uplinks=%lu step_ms_max=%lu\n",
-         (unsigned)MOCK_SEED, fix3(MOCK_INC_DEG), fix3(MOCK_SEMI_MAJOR_AXIS_KM - 6378.137), fix3(MOCK_INITIAL_RATE_DEG_S),
-         fix3(MOCK_RUN_ORBITS), fix3(t_handoff_s), fix3(n_settled ? (double)n_good / (double)n_settled : NAN),
+         run_seed, fix3(run_orbits), armed, fix3(t_handoff_s), fix3(n_settled ? (double)n_good / (double)n_settled : NAN),
          fix3(n_pointing ? sqrt(nadir_sum_sq / (double)n_pointing) : NAN), fix3(nadir_p95_deg()),
          fix3(n_pointing ? nadir_max_deg : NAN), fix3(pos_err_max_km), body_get_filter_resets(), (unsigned long)n_settled,
          (unsigned long)uplinks, (unsigned long)step_ms_max);
@@ -325,8 +408,22 @@ void adcs_mock_step(const float *const currents, const TickType_t step_ticks) {
     plant_step(&plant, currents);
     tick++;
 
-    if (body_is_pointing()) {
+    const bool pointing = body_is_pointing();
+    if (pointing) {
         pointing_ticks++;
+    }
+    // Arm the deferred faults once the satellite has pointed for arm_after_s in a row (as plant_sim's arm_faults())
+    pointing_streak_s = pointing ? pointing_streak_s + inputs.dt : 0.0;
+    if (arm_after_s > 0.0 && !armed && pointing_streak_s >= arm_after_s) {
+        plant_config_t c = deferred;
+        plant_shift_fault_times(&c, plant.t);
+        plant.cfg.faults = c.faults;
+        plant.cfg.kick_on = c.kick_on;
+        plant.cfg.kick_t_s = c.kick_t_s;
+        plant.cfg.kick_len_s = c.kick_len_s;
+        memcpy(plant.cfg.kick_dw, c.kick_dw, sizeof(plant.cfg.kick_dw));
+        armed = true;
+        info("adcs mock: faults armed at t %s s\n", fix3(plant.t));
     }
 
     if (tick % MOCK_LOG_PERIOD_TICKS != 0) {
@@ -336,7 +433,7 @@ void adcs_mock_step(const float *const currents, const TickType_t step_ticks) {
     plant_truth_t truth;
     plant_get_truth(&plant, &truth);
     score(&truth);
-    if (MOCK_RUN_ORBITS > 0.0 && truth.t_s >= MOCK_RUN_ORBITS * orbit_period_s) {
+    if (run_orbits > 0.0 && truth.t_s >= run_orbits * orbit_period_s) {
         run_done = true;
         log_done();
         return;
