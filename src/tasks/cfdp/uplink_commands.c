@@ -6,6 +6,7 @@
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
 #include "logging.h"
 #include "task_list.h"
+#include "tasks/adcs/adcs_task.h"
 #include "tasks/perovskite/perovskite_task.h"
 #include "telemetry/telemetry.h"
 
@@ -112,24 +113,45 @@ void uplink_commands_dispatch(cfdp_buff_header_t *buff, size_t n) {
                 uplink_send_photo(parsed->args.photo_count);
                 continue; // run here, so the command doesn't need the buffer
             case SET_KEPLER_COEFF:
-                target = p_adcs_task;
+                // ADCS propagates a TLE with SGP4 and has no use for Kepler coefficients: nothing runs this
+                target = NULL;
                 op = OPERATION_SET_KEPLER_COEFF;
                 break;
-            case SET_UNIX_TIME:
-                target = p_adcs_task;
-                op = OPERATION_SET_UNIX_TIME;
-                break;
-            case SET_ADCS_OP_MODE:
-                target = p_adcs_task;
-                op = OPERATION_SET_ADCS_OP_MODE;
-                break;
+            // ADCS commands. This file owns the wire format (uplink_parse.c decodes it); the ADCS task owns checking and
+            // saving what it receives. The time and the mode go by value, so they don't keep the uplink buffer alive
+            case SET_UNIX_TIME: {
+                command_t time_cmd = get_adcs_set_utc_command(parsed->args.unix_time);
+                if (enqueue_command(&time_cmd) != SUCCESS) {
+                    warning("uplink: SET_UNIX_TIME not sent, ADCS queue full or task disabled\n");
+                }
+                continue;
+            }
+            case SET_ADCS_OP_MODE: {
+                command_t mode_cmd = parsed->args.adcs_op_mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY ? get_adcs_detumble_only_command()
+                                                                                                : get_adcs_do_point_command();
+                if (enqueue_command(&mode_cmd) != SUCCESS) {
+                    warning("uplink: SET_ADCS_OP_MODE not sent, ADCS queue full or task disabled\n");
+                }
+                continue;
+            }
             case ADCS_UPDATE_PARAMS:
+                // A TLE doesn't fit in a command, so it stays in the uplink buffer (which this command keeps alive)
+                // and the ADCS task decodes it with uplink_decode_adcs_parameters() and checks it with offer_tle()
                 target = p_adcs_task;
                 op = OPERATION_ADCS_UPDATE_PARAMS;
                 break;
             case SET_PWR_MODE:
                 target = p_task_manager_task;
                 op = OPERATION_SET_POWER_MODE;
+                break;
+            case SET_ADCS_CONFIG:
+                // Like ADCS_UPDATE_PARAMS: decoded from the uplink buffer by the ADCS task (uplink_decode_adcs_config)
+                target = p_adcs_task;
+                op = OPERATION_ADCS_SET_CONFIG;
+                break;
+            case ADCS_OVERRIDE:
+                target = p_adcs_task;
+                op = OPERATION_ADCS_OVERRIDE;
                 break;
             default:
                 continue; // uplink_packet_parse already rejects unknown types

@@ -3,7 +3,7 @@
 Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in `src/tasks/uhf_radio/uhf_radio_main.c`.
 
 ## Blocking
-- ADCS uplink commands crash: `OPERATION_SET_UNIX_TIME`, `SET_KEPLER_COEFF`, `SET_ADCS_OP_MODE`, `ADCS_UPDATE_PARAMS` hit `fatal()` in `exec_command_adcs()`. Still true on `adcs-body-integration`.
+- ADCS uplink commands: handled in `exec_command_adcs()` on `adcs-integration` (`SET_KEPLER_COEFF` is ignored with a warning). Decide which ADCS_UPDATE_PARAMS format wins: main / `adcs-integration` (36-byte TLE, `CMD_DATA_UPLINK`) or `radio-task` (40 bytes, saved to MRAM).
 - Merge `origin/adcs-body-integration` (newest ADCS; `main` has nothing new). Commit first; expect conflicts in `device_checks.c`, `cfdp_utils.c`.
 
 ## Data to downlink
@@ -26,7 +26,7 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - `TRANSMIT_ON_OFF`: meaning of its byte; command or PUSP notifications only?
 - Sheet gives no handling for Reboot or Set ADCS opmode; power mode values undefined.
 - Enable/disable device rejects states other than 0/1; confirm.
-- ADCS command struct TBD: rotation matrices, flip magnetorquer current, B-dot override, dipole command ("1(?) hour").
+- ADCS sensor maps / coil config / overrides: implemented on `adcs-integration` as two NEW uplink types, `SET_ADCS_CONFIG` (13, 8 bytes) and `ADCS_OVERRIDE` (14, 3 bytes), formats in `uplink_parse.h`. Not on the uplink sheet yet: the ground software and sheet must adopt the same numbers and layouts.
 - Not routed to a task: enable/disable device (add to state machine inputs), take picture, take IV curve.
 - Take IV curve: sweep can't use the sampling resolution (fixed 64 steps).
 - Task manager drops Reboot, Transmit on/off, Set power mode.
@@ -34,7 +34,7 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - Real callsign: `UPLINK_CALLSIGN` and `spp_wrap()`.
 
 ## Time
-- After reboot, UTC is restored from the last save, so it lags.
+- After reboot, UTC is restored from the last save, so it lags. ADCS doesn't trust it: no pointing until the next ground packet sets the time (beacon flag `TEL_ADCS_FLAG_TIME_FROM_GROUND`).
 - Sweeps taken before UTC is set keep timestamp 0.
 
 ## Testing
