@@ -35,7 +35,7 @@
 // picked at build time:  make dev PLANT_SIM=1 MOCK_DEFS=-DMOCK_SCENARIO_KICK
 // At the end of the run the board logs "MOCK_DONE ..." (pointing score, hand-off time, step time) every few seconds.
 
-    #define MOCK_SCENARIO_NOMINAL // 5 deg/s tip-off, nominal noise: detumble, hand off, point
+// #define MOCK_SCENARIO_NOMINAL // 5 deg/s tip-off, nominal noise: detumble, hand off, point
 // #define MOCK_SCENARIO_HIGH_TIPOFF        // 30 deg/s tip-off (the top of the assumed range)
 // #define MOCK_SCENARIO_WORST_NOISE        // every sensor / actuator error at its worst-case value
 // #define MOCK_SCENARIO_COIL_REVERSED      // X coil wired backwards from launch: B-dot spins up, spin-up flag
