@@ -48,6 +48,25 @@ const radio_route_t radio_routes[RADIO_STREAM_COUNT] = {
 static uint8_t sband_spp_buf[RADIO_DOWNLINK_MAX_SIZE];
 static uint8_t sband_frame_buf[SBAND_ASM_LEN + USLP_MAX_FRAME_SIZE + 3];
 
+// Link state. Each field is written by one task only, and all are read and written under link_lock() so they're
+// consistent with each other. The _FROM_ISR critical sections save and restore the interrupt mask instead of counting
+// nesting, so they're also safe before the scheduler starts (the PUSP tests change UHF states then)
+#define link_lock() UBaseType_t link_lock_mask = taskENTER_CRITICAL_FROM_ISR()
+#define link_unlock() taskEXIT_CRITICAL_FROM_ISR(link_lock_mask)
+
+static struct {
+    uint32_t inputs;        // UHF task
+    uint32_t turns;         // UHF task
+    uint32_t pass;          // UHF task
+    bool link_up;           // UHF task
+    bool sband;             // UHF task
+    bool our_turn;          // UHF task
+    TickType_t sband_start; // UHF task: when the S-band pass started, for its timed turns
+
+    uint32_t inputs_done; // CFDP task
+    bool cfdp_done;       // CFDP task
+} link;
+
 typedef enum {
     SBAND_OFF = 0, // Powered off, nothing tried this pass
     SBAND_ON,      // Powered on and streaming
@@ -55,9 +74,11 @@ typedef enum {
 } sband_state_t;
 
 static sband_state_t sband_state = SBAND_OFF;
-static uint32_t sband_pass = 0;       // Pass sband_state belongs to
-static TickType_t sband_retry_at = 0; // When SBAND_FAILED tries again
-static bool sband_failure = false;    // For radio_sband_take_failure()
+static uint32_t sband_pass = 0;         // Pass sband_state belongs to
+static TickType_t sband_retry_at = 0;   // When SBAND_FAILED tries again
+static bool sband_failure = false;      // For radio_sband_take_failure()
+static bool sband_powered = false;      // SBAND_EN may be high: set from the start of a bring-up until stxg2_power_off()
+static uint32_t sband_last_tx_time = 0; // UTC of the last frame written, for telemetry. 0 if none or UTC wasn't known
 
 /**
  * The next SPP sequence count for apid. CCSDS counts packets separately for each APID (SPP Blue Book 4.1.3.4.3)
@@ -118,19 +139,29 @@ bool spp_wrap(const radio_queue_item_t *it, uint8_t *buf, size_t buf_size, size_
 // the ground's PUSP directives on the PUSP VC
 static const radio_stream_t uplink_streams[] = {RADIO_STREAM_CFDP_REPLY, RADIO_STREAM_UPLINK_CMD, RADIO_STREAM_PUSP};
 
-// Records the result and time of the last S-band attempt in telemetry. The time is 0 if UTC isn't known yet
+// Records S-band health in telemetry, with the time of the last frame written: a failure keeps the last good time
 static void sband_report(bool ok) {
-    uint32_t now = 0;
-    if (utc_get(&now) != SUCCESS) {
-        now = 0;
+    if (ok) {
+        uint32_t now = 0;
+        sband_last_tx_time = (utc_get(&now) == SUCCESS) ? now : 0;
     }
-    telemetry_update_sband_data(ok ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN, now);
+    telemetry_update_sband_data(ok ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN, sband_last_tx_time);
+}
+
+// Cuts the STXG2's power straight away. No clean stream end: that can block for seconds (SPI drain, mode change), longer
+// than the task manager waits for CFDP to park, and after a failure the radio may not answer anyway
+static void sband_power_off(void) {
+    if (sband_powered) {
+        stxg2_power_off();
+        sband_powered = false;
+    }
+    sband_state = SBAND_OFF;
 }
 
 // Shuts the stream down after a failure. Sends fail until the retry
 static void sband_fail(void) {
     sband_report(false);
-    radio_sband_close();
+    sband_power_off();
     sband_state = SBAND_FAILED;
     sband_retry_at = xTaskGetTickCount() + pdMS_TO_TICKS(RADIO_SBAND_RETRY_MS);
     sband_failure = true;
@@ -177,12 +208,22 @@ static int sband_send(const radio_queue_item_t *item) {
     return RADIO_OK;
 }
 
-int radio_route_send(radio_stream_t stream, radio_queue_item_t *item, TickType_t wait) {
+int radio_route_send(radio_stream_t stream, radio_queue_item_t *item, uint32_t pass, TickType_t wait) {
     if (stream >= RADIO_STREAM_COUNT || item == NULL || item->len == 0 || item->len > sizeof(item->data)) {
         return -RADIO_ERR_INVAL;
     }
 
+    // A packet from an earlier pass must not go out in this one. The UHF task checks again as it sends, since the pass
+    // can change between here and then (radio_link_set_up() empties the queue, but this may run just after)
+    link_lock();
+    const bool current = link.link_up && link.pass == pass;
+    link_unlock();
+    if (!current) {
+        return -RADIO_ERR_STALE;
+    }
+
     item->vcid = radio_routes[stream].vcid;
+    item->pass = pass;
 
     switch (radio_route_radio(stream)) {
         case RADIO_UHF:
@@ -212,18 +253,27 @@ bool radio_route_accepts_uplink(radio_id_t radio, uint8_t vcid) {
     return false;
 }
 
+// Whether the S-band pass sband_pass is still on and CFDP isn't being suspended
+static bool sband_still_wanted(void) {
+    const radio_link_view_t view = radio_link_view();
+    return !cfdp_stop_requested() && view.link_up && view.sband && view.pass == sband_pass;
+}
+
 // Run between the steps of the S-band bring-up. Stops it if the CFDP task is being suspended or the pass is over
 static bool sband_step(void) {
     cfdp_checkin();
-    const radio_link_view_t view = radio_link_view();
-    return !cfdp_stop_requested() && view.link_up && view.sband && view.pass == sband_pass;
+    return sband_still_wanted();
 }
 
 void radio_sband_service(const radio_link_view_t *view) {
     const bool wanted = view->link_up && view->sband;
     if (sband_state != SBAND_OFF && (!wanted || sband_pass != view->pass)) {
         info("radio routing: S-band pass %lu over, powering S-band off\n", (unsigned long)sband_pass);
-        radio_sband_close();
+        // Let what's buffered go out first, unless the task manager is waiting for CFDP to park
+        if (sband_state == SBAND_ON && !cfdp_stop_requested() && stxg2_stream_end() != SUCCESS) {
+            warning("radio routing: S-band stream end failed, powering off anyway\n");
+        }
+        sband_power_off();
     }
     if (!wanted || sband_state == SBAND_ON) {
         return;
@@ -234,14 +284,25 @@ void radio_sband_service(const radio_link_view_t *view) {
 
     info("radio routing: bringing S-band up for pass %lu\n", (unsigned long)view->pass);
     sband_pass = view->pass;
+    // The bring-up is the STXG2's check. A device that failed its check is disabled, and a disabled STXG2's driver calls
+    // are no-ops that return SUCCESS, so its bring-up would "succeed" with the radio off and every frame would go
+    // nowhere. Unchecking it lets the driver talk to the radio again. device_report_failure() isn't used for the same
+    // reason (it would disable it), and its re-check blocks for seconds without checking in or stopping for a park
+    uncheck_device(SBAND_ID);
+    sband_powered = true;
     status_t result = stxg2_init_step(sband_step);
     if (result == SUCCESS) {
         result = stxg2_stream_begin(SBAND_FREQ_KHZ, SBAND_SYM_RATE_KSPS, SBAND_MODCOD, SBAND_POWER_DBM, sband_step);
     }
     if (result != SUCCESS) {
+        if (!sband_still_wanted()) {
+            // Stopped on purpose (pass over, or CFDP being suspended), not a fault
+            info("radio routing: S-band bring-up stopped, the pass is over or CFDP is parking\n");
+            sband_power_off();
+            return;
+        }
         warning("radio routing: S-band bring-up failed (status %d), retrying in %d ms\n", result, RADIO_SBAND_RETRY_MS);
         sband_fail();
-        device_report_failure(SBAND_ID);
         return;
     }
     sband_state = SBAND_ON;
@@ -259,33 +320,8 @@ bool radio_sband_take_failure(void) {
 }
 
 void radio_sband_close(void) {
-    if (sband_state == SBAND_ON && stxg2_stream_end() != SUCCESS) {
-        warning("radio routing: S-band stream end failed, powering off anyway\n");
-    }
-    if (sband_state != SBAND_OFF) {
-        stxg2_power_off();
-    }
-    sband_state = SBAND_OFF;
+    sband_power_off();
 }
-
-// Link state. Each field is written by one task only, and all are read and written under link_lock() so they're
-// consistent with each other. The _FROM_ISR critical sections save and restore the interrupt mask instead of counting
-// nesting, so they're also safe before the scheduler starts (the PUSP tests change UHF states then)
-#define link_lock() UBaseType_t link_lock_mask = taskENTER_CRITICAL_FROM_ISR()
-#define link_unlock() taskEXIT_CRITICAL_FROM_ISR(link_lock_mask)
-
-static struct {
-    uint32_t inputs;        // UHF task
-    uint32_t turns;         // UHF task
-    uint32_t pass;          // UHF task
-    bool link_up;           // UHF task
-    bool sband;             // UHF task
-    bool our_turn;          // UHF task
-    TickType_t sband_start; // UHF task: when the S-band pass started, for its timed turns
-
-    uint32_t inputs_done; // CFDP task
-    bool cfdp_done;       // CFDP task
-} link;
 
 // Turns so far, counting an S-band pass's timed ones. Call under link_lock()
 static uint32_t link_turns_locked(void) {
@@ -307,8 +343,9 @@ radio_id_t radio_route_radio(radio_stream_t stream) {
 
 void radio_link_set_up(bool up, bool sband) {
     if (up) {
-        // Nothing from the last pass may go out or be handled in this one. CFDP dropped its transaction when the link
-        // went down, so nothing is still being queued
+        // Nothing from the last pass may go out or be handled in this one. CFDP may not have seen the pass end yet (a
+        // SYN changing the pass type ends one and starts the next at once), so its late packets are dropped by pass
+        // number instead: in radio_route_send() and when the UHF task sends them
         if (downlink_queue != NULL) {
             xQueueReset(downlink_queue);
         }

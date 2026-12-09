@@ -51,6 +51,7 @@ typedef enum {
     RADIO_ERR_INVAL,
     RADIO_ERR_QUEUE_FULL,
     RADIO_ERR_SBAND, // The S-band stream isn't up or a write to it failed. See radio_sband_take_failure()
+    RADIO_ERR_STALE, // The packet belongs to a pass that has ended. Dropped
 } radio_err_t;
 
 extern const radio_route_t radio_routes[RADIO_STREAM_COUNT];
@@ -63,12 +64,14 @@ radio_id_t radio_route_radio(radio_stream_t stream);
  * the UHF task. S-band packets are framed and written to the STXG2 straight away (CFDP task only)
  *
  * \param stream - stream the packet belongs to
- * \param item - the packet to send, with len and data filled in; its vcid is set from the stream's route
+ * \param item - the packet to send, with len and data filled in; its vcid and pass are set here
+ * \param pass - the pass the packet belongs to (radio_link_view().pass when it was made). A packet from a pass that has
+ *               ended is dropped, here or when the UHF task comes to send it
  * \param wait - how long to wait for room in the UHF downlink queue
  *
  * \return RADIO_OK on success, else a negated radio_err_t
  */
-int radio_route_send(radio_stream_t stream, radio_queue_item_t *item, TickType_t wait);
+int radio_route_send(radio_stream_t stream, radio_queue_item_t *item, uint32_t pass, TickType_t wait);
 
 /**
  * Whether frames received by radio on virtual channel vcid carry data the OS accepts. Only UHF receives
@@ -131,9 +134,11 @@ bool radio_cfdp_turn_done(void);
 /* ---- S-band stream. CFDP task only ----
  *
  * The STXG2 transmits for a whole S-band pass: powered on and streaming when CFDP first sees the pass, and off when the
- * pass ends or changes. If it can't be brought up, or a write fails, the stream is shut down and every S-band send fails
- * until a retry (RADIO_SBAND_RETRY_MS later) brings it back. CFDP kills the transaction that failed rather than falling
- * back to UHF: the ground never yields its UHF turn on an S-band pass, so it would never hear it.
+ * pass ends or changes. If it can't be brought up, or a write fails, it is powered off and every S-band send fails
+ * until a retry (RADIO_SBAND_RETRY_MS later) brings it back. A bring-up stopped because the pass ended or CFDP is
+ * parking isn't a failure. The bring-up doubles as the STXG2's device check: it runs even if the startup check failed.
+ * CFDP kills the transaction that failed rather than falling back to UHF: the ground never yields its UHF turn on an
+ * S-band pass, so it would never hear it.
  */
 
 #define RADIO_SBAND_RETRY_MS 30000 // How long after a failure the S-band stream is brought up again, in the same pass
@@ -148,7 +153,7 @@ bool radio_sband_ready(void);
 // Whether an S-band bring-up or send has failed since the last call. Clears it
 bool radio_sband_take_failure(void);
 
-// Ends the S-band stream, if any, and powers the STXG2 off
+// Powers the STXG2 off straight away, without a clean stream end, so it never holds up CFDP parking
 void radio_sband_close(void);
 
 /**
