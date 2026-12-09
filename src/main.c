@@ -31,6 +31,7 @@
 #include "globals.h" // defines BURN_SEQUENCE
 #include "image_buffer_PVDX.h"
 #include "logging.h"
+#include "magnetometer_driver.h"
 #include "mram_map.h"
 #include "mutexes.h"
 #include "os_delay.h"
@@ -336,6 +337,56 @@ static void log_boot_record(void) {
     record->magic = 0u;
 }
 
+/* ---------- MAGNETOMETER READ TASK (mag-read-test) ---------- */
+
+#define MAG_READ_TASK_STACK_SIZE 1024 // words
+#define MAG_READ_PERIOD_MS 500        // time between readings
+#define MAG_CONVERSION_MS 8           // a single measurement at cycle count 200 (as in the ADCS task)
+#define MAG_MAX_EXTRA_CHECKS 10       // extra 1 ms polls of STATUS if the measurement isn't ready yet
+
+static StackType_t mag_read_task_stack[MAG_READ_TASK_STACK_SIZE];
+static StaticTask_t mag_read_task_tcb;
+
+// Commands a single measurement and waits for it, polling STATUS until the data is ready (as the ADCS task does)
+static status_t read_magnetometer_single(mag_raw_reading_t *const raw, mag_data_t *const reading) {
+    status_t result = mag_modify_interrupts(RM3100_DISABLED, RM3100_SINGLE);
+    if (result != SUCCESS) {
+        return result;
+    }
+    os_delay_ms(MAG_CONVERSION_MS);
+    result = magnetometer_read(raw, reading);
+    for (int i = 0; result == ERROR_NOT_READY && i < MAG_MAX_EXTRA_CHECKS; i++) {
+        os_delay_ms(1);
+        result = magnetometer_read(raw, reading);
+    }
+    return result;
+}
+
+// Reads and logs the magnetometer forever. No watchdog task runs, so this pets the hardware watchdog itself. Logging
+// has no float formatting, so the field is logged in nT (uT * 1000)
+static void mag_read_task(void *const p_params) {
+    (void)p_params;
+    for (uint32_t n = 0;; n++) {
+        watchdog_pet();
+        if (device_disabled(MAGNETOMETER_ID)) {
+            warning("mag %lu: magnetometer failed its device check; re-checking\n", (unsigned long)n);
+            uncheck_device(MAGNETOMETER_ID);
+            check_device(MAGNETOMETER_ID);
+        } else {
+            mag_raw_reading_t raw;
+            mag_data_t reading;
+            const status_t result = read_magnetometer_single(&raw, &reading);
+            if (result == SUCCESS) {
+                info("mag %lu: raw x=%ld y=%ld z=%ld | nT x=%ld y=%ld z=%ld\n", (unsigned long)n, (long)raw.x, (long)raw.y, (long)raw.z,
+                     (long)(reading.x * 1000.0f), (long)(reading.y * 1000.0f), (long)(reading.z * 1000.0f));
+            } else {
+                warning("mag %lu: read failed (status=%d)\n", (unsigned long)n, result);
+            }
+        }
+        os_delay_ms(MAG_READ_PERIOD_MS);
+    }
+}
+
 void pvdx_main(void) {
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
@@ -482,56 +533,14 @@ void pvdx_main(void) {
     info("AT_LEAST_ONE_DEVICE_FAILED: %d\n", at_least_one_failed);
     (void)at_least_one_failed; // unused when info() compiles out
 
-    /* ---------- POST-BURN STEPS, TWO MINUTES APART ---------- */
+    /* ---------- MAGNETOMETER READ TASK (mag-read-test: the only task) ---------- */
 
-#if BURN_SEQUENCE_UHF_MODE == BURN_UHF_MODE_LINK
-    wait_minutes_before(POST_BURN_STEP_MINUTES, "the UHF tx/rx link");
-    burn_uhf_link();
-#elif BURN_SEQUENCE_UHF_MODE == BURN_UHF_MODE_BEACON
-    wait_minutes_before(POST_BURN_STEP_MINUTES, "UHF beacons");
-    burn_uhf_beacon();
-#endif
-
-    // Initialize a mutex wrapping the shared PVDX task list struct
-    task_list_mutex = xSemaphoreCreateMutexStatic(&task_list_mutex_buffer);
-
-    if (task_list_mutex == NULL) {
-        fatal("Failed to create PVDX task list mutex\n");
+    TaskHandle_t mag_task_handle =
+        xTaskCreateStatic(mag_read_task, "MagRead", MAG_READ_TASK_STACK_SIZE, NULL, 1, mag_read_task_stack, &mag_read_task_tcb);
+    if (mag_task_handle == NULL) {
+        fatal("Magnetometer read task creation failed!\n");
     }
-
-    init_adc1_mutex();
-
-    if (task_list[0] != p_watchdog_task) {
-        fatal("Watchdog is not first in task_list!\n");
-    }
-
-    // Initialize all OS integrity tasks
-    for (pvdx_task_t **curr_task = task_list; *curr_task != NULL; curr_task++) {
-        if ((*curr_task)->task_type == OS) {
-            init_task_pointer(*curr_task);
-            info("%s initialized\n", (*curr_task)->name);
-        }
-    }
-
-    /* ---------- COSMIC MONKEY TASK ---------- */
-
-#if defined(UNITTEST) || defined(DEVBUILD)
-    #if defined(UNITTEST)
-    cm_args.frequency = 1;
-    #endif
-    #if defined(DEVBUILD)  // set to 0 for now for ease of debugging
-    cm_args.frequency = 0; // Bitflips per second
-    #endif
-
-    TaskHandle_t cosmic_monkey_task_handle =
-        xTaskCreateStatic(main_cosmic_monkey, "CosmicMonkey", COSMIC_MONKEY_TASK_STACK_SIZE, (void *)&cm_args, 1,
-                          cosmic_monkey_mem.cosmic_monkey_task_stack, &cosmic_monkey_mem.cosmic_monkey_task_tcb);
-    if (cosmic_monkey_task_handle == NULL) {
-        warning("Cosmic Monkey Task Creation Failed!\n");
-    } else {
-        info("Cosmic Monkey Task initialized\n");
-    }
-#endif // Cosmic Monkey
+    info("Magnetometer read task initialized\n");
 
     /* ---------- START FREERTOS SCHEDULER ---------- */
 
