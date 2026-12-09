@@ -100,6 +100,9 @@ that never touches MRAM and leaves the MRAM driver and `mram_map.c` out of
 PVDXos, with every MRAM user skipping its reads and writes under
 `#ifdef NO_MRAM`; `PLANT_SIM=1` runs the ADCS task against the adcs-c truth
 plant (`src/tasks/adcs/adcs_mock.c`) instead of its sensors and magnetorquers.
+`FLAT_SAT=1` (allowed with `dev`, `test` and `release`) defines `FLAT_SAT` for
+the flat sat's hardware differences, such as the PVD DAC divider in
+`src/drivers/pmb/pvd_dac.h`.
 
 For hardware flashing, start a J-Link GDB server configured for
 `ATSAMD51P20A`, SWD, and port 2331. For J-Link/GDB workflows:
