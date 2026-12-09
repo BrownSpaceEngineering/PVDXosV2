@@ -63,18 +63,6 @@ void display_prepare_resume(void) {
 }
 
 /**
- * \brief Drops every queued command, releasing the CFDP buffer any uplinked image holds.
- */
-static void display_drop_queued_commands(void) {
-    command_t cmd;
-    while (xQueueReceive(p_display_task->command_queue, &cmd, 0) == pdPASS) {
-        if (cmd.data_type == CMD_DATA_UPLINK) {
-            uplink_cmd_release(&cmd.data.uplink_cmd);
-        }
-    }
-}
-
-/**
  * \brief Called only by main_display. If a stop was requested, blanks the OLED, holds it in reset,
  *      acknowledges the task manager, and waits there until the task is suspended and resumed.
  */
@@ -90,8 +78,9 @@ void display_park_if_stopped(void) {
     // Holding the SSD1362 in reset blanks the panel whatever state it was in.
     RST_LOW();
 
-    // Admission closed before the stop request, so nothing new can arrive after this drain.
-    display_drop_queued_commands();
+    // Admission closed before the stop request, so nothing new can arrive after this reset. No queued display command
+    // owns a buffer (uplinked images are saved to MRAM before any command is sent), so dropping them leaks nothing.
+    xQueueReset(p_display_task->command_queue);
     xSemaphoreGive(stop_ack);
     // Never self-suspend: the manager could resume us just before a self-suspend.
     while (display_stop_requested()) {
