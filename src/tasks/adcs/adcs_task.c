@@ -60,7 +60,7 @@ static const float MTQ_FULL_DUTY_CURRENT_A[3] = {0.156f, 0.156f, 0.104f};
 // MTQ_FULL_DUTY_CURRENT_A holds at this coil temperature. Above it, the copper coils' resistance rises by
 // MTQ_COIL_TEMP_COEFF_PER_C of its value per degree, so a full duty drives less current.
 // TODO(blocked on hardware team): the temperature MTQ_FULL_DUTY_CURRENT_A was measured at
-#define MTQ_REFERENCE_TEMP_C      20.0f
+#define MTQ_REFERENCE_TEMP_C      21.0f
 #define MTQ_COIL_TEMP_COEFF_PER_C 0.00393f
 
 // The same values as the uplinked and downlinked tel_adcs_opmode_t. body() runs every step in both; the mode is

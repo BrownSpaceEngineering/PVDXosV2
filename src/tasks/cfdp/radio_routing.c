@@ -13,6 +13,7 @@
 #include "ccsds/uslp.h"
 #include "cfdp_task.h"
 #include "checks/device_checks.h"
+#include "drivers/magnetorquer/magnetorquer_driver.h"
 #include "drivers/stxg2/stxg2.h"
 #include "logging.h"
 #include "queue.h"
@@ -58,6 +59,7 @@ static sband_state_t sband_state = SBAND_OFF;
 static uint32_t sband_pass = 0;       // Pass sband_state belongs to
 static TickType_t sband_retry_at = 0; // When SBAND_FAILED tries again
 static bool sband_failure = false;    // For radio_sband_take_failure()
+static bool sband_mtq_quiet = false;  // An mtq_quiet_begin() that radio_sband_close() has to end
 
 /**
  * The next SPP sequence count for apid. CCSDS counts packets separately for each APID (SPP Blue Book 4.1.3.4.3)
@@ -236,6 +238,11 @@ void radio_sband_service(const radio_link_view_t *view) {
     sband_pass = view->pass;
     status_t result = stxg2_init_step(sband_step);
     if (result == SUCCESS) {
+        // The STXG2 transmits from the end of stxg2_stream_begin() until it's powered off. The magnetorquers are off for
+        // all of it: mtq_quiet_begin() switches them off and waits for their current to decay (5 tau) before the radio
+        // goes to transmit mode, and ADCS can't switch them on again until radio_sband_close()
+        mtq_quiet_begin();
+        sband_mtq_quiet = true;
         result = stxg2_stream_begin(SBAND_FREQ_KHZ, SBAND_SYM_RATE_KSPS, SBAND_MODCOD, SBAND_POWER_DBM, sband_step);
     }
     if (result != SUCCESS) {
@@ -266,6 +273,11 @@ void radio_sband_close(void) {
         stxg2_power_off();
     }
     sband_state = SBAND_OFF;
+    // After the power off, so the magnetorquers stay off until the transmitter is
+    if (sband_mtq_quiet) {
+        mtq_quiet_end();
+        sband_mtq_quiet = false;
+    }
 }
 
 // Link state. Each field is written by one task only, and all are read and written under link_lock() so they're

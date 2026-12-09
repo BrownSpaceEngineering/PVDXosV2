@@ -66,7 +66,7 @@ void main_thermistor(void *pvParameters) {
             info("thermistor: T%u = %ld mC\n", i, (long)(temps[i] * 1000.0f));
         }
 
-        // Fault-tolerant bang-bang heater control (pair-partner / consensus replacement).
+        // Fault-tolerant bang-bang heater control: both heaters together, on the average of the good thermistors.
         heater_control_update(codes);
         info("thermistor: heater1=%s heater2=%s\n", heater_is_on(0) ? "ON" : "OFF",
              heater_is_on(1) ? "ON" : "OFF");

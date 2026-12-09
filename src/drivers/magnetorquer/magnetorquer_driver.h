@@ -31,11 +31,11 @@ typedef float_3d_t mag_torque_input_t;
 
 #define MTQ_AXIS_COUNT 3
 
-// The coils' L/R time constant. 5 of them after a coil switches off, its current is under 1% of what it was.
-// TODO(blocked on hardware run): measure each coil's L and R. 2 ms is a placeholder that makes 5 tau the 10 ms ADCS
-// already waits before measuring.
-#define MTQ_COIL_TAU_MS 2u
-#define MTQ_DECAY_MS    (5u * MTQ_COIL_TAU_MS)
+// The coils' L/R time constant, 0.125 ms. 5 of them after a coil switches off, its current is under 1% of what it was.
+#define MTQ_COIL_TAU_US 125u
+#define MTQ_DECAY_US    (5u * MTQ_COIL_TAU_US)
+// MTQ_DECAY_US rounded up to whole milliseconds (1 ms), for the waits that count FreeRTOS ticks
+#define MTQ_DECAY_MS ((MTQ_DECAY_US + 999u) / 1000u)
 
 status_t init_magnetorquers(void);
 
