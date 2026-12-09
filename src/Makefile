@@ -48,6 +48,36 @@ ifeq ($(PLANT_SIM),1)
     BUILD_TAGS += plant_sim
 endif
 
+# `make dev ADCS_POLARITY_TEST=1` replaces the ADCS control loop with the sensor / magnetorquer polarity test
+# (src/tasks/adcs/adcs_polarity_test.c), which prints CSV on the log channel. Never for flight. Options (defaults in that
+# file): POLARITY_AXIS=X|Y|Z (the coil the sequence drives), POLARITY_DUTY=0.5 (the ON steps' duty),
+# POLARITY_MODE=gyro (gyro bias/noise run, coils off, instead of the coil sequence).
+ifeq ($(ADCS_POLARITY_TEST),1)
+    ifneq ($(filter release,$(MAKECMDGOALS)),)
+        $(error ADCS_POLARITY_TEST can't be used for a release build)
+    endif
+    ifeq ($(PLANT_SIM),1)
+        $(error ADCS_POLARITY_TEST and PLANT_SIM can't be combined)
+    endif
+    CFLAGS += -DADCS_POLARITY_TEST
+    ifneq ($(POLARITY_AXIS),)
+        ifeq ($(filter X Y Z,$(POLARITY_AXIS)),)
+            $(error POLARITY_AXIS must be X, Y or Z)
+        endif
+        CFLAGS += -DPOLARITY_AXIS=MTQ_$(POLARITY_AXIS)
+    endif
+    ifneq ($(POLARITY_DUTY),)
+        CFLAGS += -DPOLARITY_DUTY=$(POLARITY_DUTY)f
+    endif
+    ifeq ($(POLARITY_MODE),gyro)
+        CFLAGS += -DPOLARITY_GYRO_BIAS
+    else ifneq ($(POLARITY_MODE),)
+        $(error POLARITY_MODE must be gyro or left out)
+    endif
+    # The options are part of the build type, so changing one rebuilds (object files don't depend on CFLAGS)
+    BUILD_TAGS += polarity_test $(strip polarity_$(POLARITY_MODE)_$(POLARITY_AXIS)_$(POLARITY_DUTY))
+endif
+
 # `make dev NO_MRAM=1` (or `make test NO_MRAM=1`; from the top-level Makefile it also builds a bootloader that never
 # touches MRAM) compiles out every MRAM operation: the MRAM driver and mram_map.c aren't built, and each user of
 # mram_map.h skips its reads and writes under #ifdef NO_MRAM, so nothing persists across reboots.
@@ -227,6 +257,7 @@ dev:
 	&& echo " --- Finished Building PVDXos --- " \
 	&& echo " ---  THIS IS THE DEV BUILD! --- " \
 	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
+	$(if $(filter polarity_test,$(BUILD_TAGS)),echo " ---  ADCS POLARITY TEST - NO ADCS CONTROL - NOT FOR FLIGHT (ADCS_POLARITY_TEST=1)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 release: clean #Might as well clean before compiling the release build

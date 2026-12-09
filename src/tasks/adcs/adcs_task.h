@@ -4,6 +4,8 @@
 // Includes
 #include <stddef.h>
 
+#include "drivers/gyro/gyro_driver.h"
+#include "drivers/magnetometer/magnetometer_driver.h"
 #include "drivers/magnetorquer/magnetorquer_driver.h"
 #include "globals.h"
 #include "tasks/cfdp/uplink_parse.h"
@@ -201,6 +203,30 @@ status_t adcs_read_magnetometer(float *const mag_tesla);
 status_t adcs_read_gyro(float *const gyro_rad_s);
 
 /**
+ * \fn adcs_read_magnetometer_ut
+ *
+ * \brief `adcs_read_magnetometer()`, also giving the reading as the driver returned it (uT, magnetometer axes)
+ *
+ * \param mag_tesla see `adcs_read_magnetometer()`
+ * \param reading_ut filled only on SUCCESS; may be NULL
+ *
+ * \returns status_t SUCCESS if the reading is valid
+ */
+status_t adcs_read_magnetometer_ut(float *const mag_tesla, mag_data_t *const reading_ut);
+
+/**
+ * \fn adcs_read_gyro_full
+ *
+ * \brief `adcs_read_gyro()`, also giving the reading as the driver returned it (deg/s and deg C, gyro chip axes)
+ *
+ * \param gyro_rad_s see `adcs_read_gyro()`
+ * \param reading_full filled only on SUCCESS; may be NULL
+ *
+ * \returns status_t SUCCESS if the reading is valid
+ */
+status_t adcs_read_gyro_full(float *const gyro_rad_s, SCH1_result_t *const reading_full);
+
+/**
  * \fn adcs_read_photodiodes
  *
  * \brief Reads the photodiodes in the adcs-c `PHOTODIODES` order, in volts
@@ -300,6 +326,22 @@ void adcs_get_telemetry(tel_adcs_data_t *const telemetry);
  * \brief Tells the task manager if the ADCS state machine inputs (pointing, sensor fault, sunlight) have changed
  */
 void adcs_update_state_inputs(void);
+
+/* ---------- POLARITY TEST (make ADCS_POLARITY_TEST=1) ---------- */
+
+#ifdef ADCS_POLARITY_TEST
+/**
+ * \fn adcs_polarity_test_run
+ *
+ * \brief Runs the sensor and magnetorquer polarity test (adcs_polarity_test.c) in place of the ADCS control loop:
+ *      body() never runs, and the coils are only driven by the test sequence
+ *
+ * \param current_task the ADCS task, for its watchdog check-ins
+ *
+ * \warning never returns; call after the sensors' device checks
+ */
+void adcs_polarity_test_run(pvdx_task_t *const current_task);
+#endif
 
 /* ---------- MOCK (make PLANT_SIM=1) ---------- */
 

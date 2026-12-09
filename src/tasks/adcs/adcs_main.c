@@ -73,6 +73,11 @@ void main_adcs(void *pvParameters) {
         warning("adcs: photodiodes failed their device check\n");
     }
 
+#ifdef ADCS_POLARITY_TEST
+    // Replaces the control loop below: body() and adcs_drive_magnetorquers() never run in this build
+    adcs_polarity_test_run(current_task);
+#endif
+
     // Start from the power-on filter / mode state, then bring back whatever orbit and time survived the last reboot
     body_reset();
     adcs_restore_state();

@@ -577,7 +577,9 @@ static status_t read_magnetometer_single(mag_raw_reading_t *const raw, mag_data_
     return result;
 }
 
-status_t adcs_read_magnetometer(float *const mag_tesla) {
+status_t adcs_read_magnetometer(float *const mag_tesla) { return adcs_read_magnetometer_ut(mag_tesla, NULL); }
+
+status_t adcs_read_magnetometer_ut(float *const mag_tesla, mag_data_t *const reading_ut) {
     mag_raw_reading_t raw;
     mag_data_t reading;
     const status_t result = read_magnetometer_single(&raw, &reading);
@@ -593,6 +595,10 @@ status_t adcs_read_magnetometer(float *const mag_tesla) {
     // The beacon's magnetometer fields (raw counts and uT, in the sensor's own axes); a failed read keeps the last good
     telemetry_update_magnetometer_readings(&raw, &reading);
 
+    if (reading_ut != NULL) {
+        *reading_ut = reading;
+    }
+
     // Left in the magnetometer's own [U8, U9, U10] axes: body() maps them to the body frame itself (sensor_frames.h)
     mag_tesla[0] = reading.x * MICROTESLA_TO_TESLA;
     mag_tesla[1] = reading.y * MICROTESLA_TO_TESLA;
@@ -600,7 +606,9 @@ status_t adcs_read_magnetometer(float *const mag_tesla) {
     return SUCCESS;
 }
 
-status_t adcs_read_gyro(float *const gyro_rad_s) {
+status_t adcs_read_gyro(float *const gyro_rad_s) { return adcs_read_gyro_full(gyro_rad_s, NULL); }
+
+status_t adcs_read_gyro_full(float *const gyro_rad_s, SCH1_result_t *const reading_full) {
     SCH1_result_t reading;
     const status_t result = gyro_read(&reading);
 
@@ -613,6 +621,9 @@ status_t adcs_read_gyro(float *const gyro_rad_s) {
         return result;
     }
     telemetry_update_gyro_data(&reading);
+    if (reading_full != NULL) {
+        *reading_full = reading;
+    }
 
     // Left in the gyro chip's own axes: body() maps them to the body frame itself (sensor_frames.h)
     for (size_t i = 0; i < 3; i++) {
