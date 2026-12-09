@@ -21,8 +21,8 @@
 // TRANSITIONS
 
 // these state transitions are just examples
-#define LOW_BATTERY_LEVEL 0.1                // absolutely made up
-#define RECOVERED_BATTERY_LEVEL 0.1          // absolutely made up
+#define LOW_BATTERY_LEVEL 0.25               // Below 25% charge, go to low power
+#define RECOVERED_BATTERY_LEVEL 0.26         // Above 26% charge, leave low power
 #define REFLASH_INTERVAL_MS (60 * 60 * 1000) // 1 hour
 #define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
 // #define FAKE_IDLE_PERIOD_MS 25000            // EXAMPLE ONLY: how long IDLE waits before the next FAKE_HEARTBEAT

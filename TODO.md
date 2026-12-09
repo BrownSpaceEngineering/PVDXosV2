@@ -21,7 +21,6 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - PICTURE_CAPTURE and LOW_POWER_IDLE never move to a pass state, so a pass started there gets no CFDP. With AUTO at low battery the ground must send FORCE_HIGH.
 - `STATE_PICTURE_CAPTURE` has no timeout: a failed display/camera request strands the satellite there. Add one like `PEROVSKITE_CAPTURE_TIMEOUT_MS`.
 - A lost pass input update (task manager queue full) is only logged; a lost "pass ended" leaves a pass state until the next pass. Retry it.
-- `RECOVERED_BATTERY_LEVEL` equals `LOW_BATTERY_LEVEL` (0.1): no IDLE/LOW_POWER_IDLE hysteresis.
 - Only IDLE checks the battery; pass, perovskite and picture states have no low-power exit.
 - `STATE_PICTURE_CAPTURE` triggers on `!photo_taken_for_downlink && in_sunlight`; radio-task used `image_ready_to_display && !photo_taken_for_downlink && !in_sunlight`. Confirm which is intended.
 - A scheduled TAKE_PHOTO is cancelled by the next routine photo: `display_task.c:25` clears `override_take_photo` after every photo.
