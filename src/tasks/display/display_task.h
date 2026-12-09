@@ -36,5 +36,9 @@ command_t get_display_image_command(const color_t *const p_buffer);
 command_t get_display_init_command(void);
 command_t get_display_off_command(void);
 void exec_command_display(command_t *const p_cmd);
+bool display_stop_requested(void);
+bool display_prepare_suspend(void);
+void display_prepare_resume(void);
+void display_park_if_stopped(void);
 
 #endif // DISPLAY_TASK_H

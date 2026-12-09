@@ -28,8 +28,8 @@ void main_display(void *pvParameters) {
     pvdx_task_t *const current_task = get_current_task();
     // Cache the watchdog checkin command to avoid creating it every iteration
     command_t cmd_checkin = get_watchdog_checkin_command(current_task);
-    // Calculate the maximum time the command dispatcher should block (and thus be unable to check in with the watchdog)
-    const TickType_t queue_block_time_ticks = get_command_queue_block_time_ticks(current_task);
+    // Short block so a stop request is acknowledged well within the task manager's 3 s handshake timeout
+    const TickType_t queue_block_time_ticks = pdMS_TO_TICKS(100);
     // Varible to hold commands popped off the queue
     command_t cmd;
 
@@ -39,16 +39,21 @@ void main_display(void *pvParameters) {
     // fatal_on_error(status, "Failed to initialize display hardware!\n");
 
     while (true) {
-        debug("\n---------- Display Task Loop ----------\n");
+        // Blank the OLED and wait here if the task manager is disabling this task
+        display_park_if_stopped();
 
-        // Execute all commands contained in the queue
+        // Execute all commands contained in the queue, stopping early if a stop is requested
         if (xQueueReceive(p_display_task->command_queue, &cmd, queue_block_time_ticks) == pdPASS) {
             do {
                 debug("display: Command popped off queue. Target: %d, Operation: %d\n", cmd.target, cmd.operation);
                 exec_command_display(&cmd);
-            } while (xQueueReceive(p_display_task->command_queue, &cmd, 0) == pdPASS);
+            } while (!display_stop_requested() && xQueueReceive(p_display_task->command_queue, &cmd, 0) == pdPASS);
+            debug("display: No more commands queued.\n");
         }
-        debug("display: No more commands queued.\n");
+
+        if (display_stop_requested()) {
+            continue;
+        }
 
         // Check in with the watchdog task
         if (should_checkin(current_task)) {

@@ -14,6 +14,8 @@
 #include "cfdp/uplink_commands.h"
 #include "cmd_dispatcher.h"
 #include "display_driver.h"
+#include "os_delay.h"
+#include "semphr.h"
 #include "state_machine.h"
 #include "telemetry/telemetry.h"
 
@@ -21,6 +23,78 @@
 static input_update_data_t display_inputs = {
     .input_update_bitmask = INPUT_UPDATE_BIT(PHOTO_READY_DOWNLINK_UPDATE),
 };
+
+/* ---------- SAFE SUSPEND HANDSHAKE (same protocol as the camera task) ---------- */
+
+static volatile bool stop_requested = false;
+static StaticSemaphore_t stop_ack_storage;
+static SemaphoreHandle_t stop_ack;
+
+bool display_stop_requested(void) {
+    return stop_requested;
+}
+
+/**
+ * \brief Called by the task manager (without the task list mutex) before suspending the display task.
+ *
+ * \returns true once the display task has blanked the OLED and parked, false on timeout
+ */
+bool display_prepare_suspend(void) {
+    if (stop_ack == NULL) {
+        return false;
+    }
+    // Drain the previous handshake before publishing a new request.
+    (void)xSemaphoreTake(stop_ack, 0);
+    stop_requested = true;
+    return xSemaphoreTake(stop_ack, pdMS_TO_TICKS(3000)) == pdTRUE;
+}
+
+/**
+ * \brief Called by the task manager before resuming the display task. Nonblocking.
+ *
+ * \note DISPLAY_RST stays low: the OLED comes back on with an OPERATION_DISPLAY_INIT command,
+ *      whose init_display_hardware() pulses RST.
+ */
+void display_prepare_resume(void) {
+    stop_requested = false;
+}
+
+/**
+ * \brief Drops every queued command, releasing the CFDP buffer any uplinked image holds.
+ */
+static void display_drop_queued_commands(void) {
+    command_t cmd;
+    while (xQueueReceive(p_display_task->command_queue, &cmd, 0) == pdPASS) {
+        if (cmd.data_type == CMD_DATA_UPLINK) {
+            uplink_cmd_release(&cmd.data.uplink_cmd);
+        }
+    }
+}
+
+/**
+ * \brief Called only by main_display. If a stop was requested, blanks the OLED, holds it in reset,
+ *      acknowledges the task manager, and waits there until the task is suspended and resumed.
+ */
+void display_park_if_stopped(void) {
+    if (!display_stop_requested()) {
+        return;
+    }
+
+    // Best effort: this fails harmlessly if the display (or its SPI) was never initialized.
+    if (display_off() != SUCCESS) {
+        debug("display: display_off failed while parking; holding RST low anyway\n");
+    }
+    // Holding the SSD1362 in reset blanks the panel whatever state it was in.
+    RST_LOW();
+
+    // Admission closed before the stop request, so nothing new can arrive after this drain.
+    display_drop_queued_commands();
+    xSemaphoreGive(stop_ack);
+    // Never self-suspend: the manager could resume us just before a self-suspend.
+    while (display_stop_requested()) {
+        os_delay_ms(1);
+    }
+}
 
 /* ---------- PHOTO SEQUENCE ----------
  * display image -> camera capture -> display off -> photo_taken_for_downlink input update
@@ -201,6 +275,11 @@ void exec_command_display(command_t *const p_cmd) {
  * \returns the command queue for the display
  */
 QueueHandle_t init_display(void) {
+    stop_ack = xSemaphoreCreateBinaryStatic(&stop_ack_storage);
+    if (stop_ack == NULL) {
+        fatal("display: Failed to create lifecycle acknowledgement semaphore!\n");
+    }
+
     // Initialize the display command queue
     QueueHandle_t display_command_queue_handle = xQueueCreateStatic(
         COMMAND_QUEUE_MAX_COMMANDS, COMMAND_QUEUE_ITEM_SIZE, display_mem.display_command_queue_buffer, &display_mem.display_task_queue);
