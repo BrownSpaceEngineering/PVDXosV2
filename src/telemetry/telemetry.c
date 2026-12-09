@@ -1,5 +1,6 @@
 #include "telemetry.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "FreeRTOS.h"
@@ -193,12 +194,6 @@ void telemetry_collect(tel_downlink_t *downlink) {
     taskEXIT_CRITICAL();
 }
 
-void telemetry_update_boot_timestamp(uint32_t boot_timestamp) {
-    taskENTER_CRITICAL();
-    tel_cache.boot_timestamp = boot_timestamp;
-    taskEXIT_CRITICAL();
-}
-
 void telemetry_update_last_bootloader(uint8_t bootloader) {
     taskENTER_CRITICAL();
     tel_cache.last_bootloader = bootloader;
@@ -244,16 +239,33 @@ void telemetry_update_gyro_data(const SCH1_result_t *gyro_readings) {
     } else {
         for (size_t i = 0; i < 3; i++) {
             tel_cache.gyro.rate[i] = gyro_readings->Rate1[i];
+            // gyro_read() gives Rate1 as raw counts / SCH16T_SENSITIVITY_RATE1. The counts are at most 20 bits, so the
+            // float rounding error is well under half a count and rounding gets them back exactly
+            tel_cache.gyro.raw_rate[i] = (int32_t)lroundf(gyro_readings->Rate1[i] * (float)SCH16T_SENSITIVITY_RATE1);
         }
         tel_cache.gyro.health = TEL_DEVICE_STATUS_OK;
     }
     taskEXIT_CRITICAL();
 }
 
-void telemetry_update_camera_data(tel_device_status_t camera_status, bool last_capture_succeeded, uint8_t resolution) {
+// A device's health from what an operation on it returned: SUCCESS is OK, ERROR_TASK_DISABLED (its task was stopped)
+// is DISABLED, and anything else is BROKEN
+static tel_device_status_t health_from_result(status_t result) {
+    if (result == SUCCESS) {
+        return TEL_DEVICE_STATUS_OK;
+    }
+    if (result == ERROR_TASK_DISABLED) {
+        return TEL_DEVICE_STATUS_DISABLED;
+    }
+    return TEL_DEVICE_STATUS_BROKEN;
+}
+
+void telemetry_update_camera_data(status_t capture_result, uint8_t resolution) {
+    const tel_device_status_t health = health_from_result(capture_result);
+
     taskENTER_CRITICAL();
-    tel_cache.camera.health = camera_status;
-    tel_cache.camera.last_capture_succeeded = last_capture_succeeded;
+    tel_cache.camera.health = health;
+    tel_cache.camera.last_capture_succeeded = capture_result == SUCCESS;
     tel_cache.camera.resolution = resolution;
     taskEXIT_CRITICAL();
 }
@@ -262,6 +274,10 @@ void telemetry_update_display_data(tel_device_status_t display_status) {
     taskENTER_CRITICAL();
     tel_cache.display_health = display_status;
     taskEXIT_CRITICAL();
+}
+
+void telemetry_update_display_result(status_t result) {
+    telemetry_update_display_data(health_from_result(result));
 }
 
 void telemetry_update_uhf_data(tel_device_status_t uhf_status) {
@@ -309,9 +325,48 @@ void telemetry_update_state(uint8_t state, uint32_t transition_time) {
     taskEXIT_CRITICAL();
 }
 
-void telemetry_update_mram_data(const tel_mram_data_t *mram_data) {
+_Static_assert(TEL_INPUT_COUNT <= 8 * sizeof(((tel_state_machine_data_t *)0)->input_variables), "inputs must fit in input_variables");
+
+// TODO: downlink inputs->power_state_override (AUTO / FORCE_LOW / FORCE_HIGH, 2 bits) so the ground can confirm a PUSP or
+// SET_PWR_MODE override took effect. It isn't a bool, so it doesn't fit tel_input_bit_t as is; needs a telemetry sheet change
+void telemetry_update_state_inputs(const input_t *inputs) {
+    const bool bits[TEL_INPUT_COUNT] = {
+        [TEL_INPUT_IN_SUNLIGHT] = inputs->in_sunlight,
+        [TEL_INPUT_DETUMBLING] = false, // input_t no longer has detumbling; bit kept so the downlink layout is unchanged
+        [TEL_INPUT_IMAGE_READY_TO_DISPLAY] = inputs->image_ready_to_display,
+        [TEL_INPUT_DISPLAY_ACTIVE] = inputs->display_active,
+        [TEL_INPUT_PHOTO_TAKEN_FOR_DOWNLINK] = inputs->photo_taken_for_downlink,
+        [TEL_INPUT_ADCS_POINTING] = inputs->adcs_pointing,
+        [TEL_INPUT_ADCS_SENSOR_FAULT] = inputs->adcs_sensor_fault,
+        [TEL_INPUT_PEROVSKITE_READY_FOR_DOWNLINK] = inputs->perovskite_data_ready_for_downlink,
+        [TEL_INPUT_STUDENT_CAPTURE_OVERRIDE] = inputs->override_take_photo,
+        [TEL_INPUT_UTC_VALID] = inputs->utc_valid,
+        [TEL_INPUT_SBAND_PASS_PENDING] = inputs->sband_pass_pending,
+        [TEL_INPUT_UHF_PASS_PENDING] = inputs->uhf_pass_pending,
+        [TEL_INPUT_SAFE_TO_DISABLE_RADIO] = inputs->safe_to_disable_radio,
+    };
+    uint8_t packed[sizeof(tel_cache.state_machine.input_variables)] = {0};
+    for (size_t i = 0; i < TEL_INPUT_COUNT; i++) {
+        if (bits[i]) {
+            packed[i / 8] |= (uint8_t)(1u << (i % 8));
+        }
+    }
+
     taskENTER_CRITICAL();
-    tel_cache.mram = *mram_data;
+    memcpy(tel_cache.state_machine.input_variables, packed, sizeof(packed));
+    taskEXIT_CRITICAL();
+}
+
+void telemetry_update_mram_status(mram_status_t status) {
+    taskENTER_CRITICAL();
+    tel_cache.mram.status = status;
+    taskEXIT_CRITICAL();
+}
+
+void telemetry_update_reflashes(uint32_t count, const uint32_t timestamps[8]) {
+    taskENTER_CRITICAL();
+    tel_cache.mram.reflash_count = count;
+    memcpy(tel_cache.mram.reflash_timestamps, timestamps, sizeof(tel_cache.mram.reflash_timestamps));
     taskEXIT_CRITICAL();
 }
 
@@ -347,9 +402,7 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
     // Only ever write TELEMETRY_DOWNLINK_SIZE bytes, even if buf is bigger
     tel_writer_t w = {.buf = buf, .size = TELEMETRY_DOWNLINK_SIZE};
 
-    // No SPP headers here: the file is sent with CFDP, which wraps each of its PDUs in an SPP packet itself
-    put_uint32(&w, downlink->timestamp);
-    put_uint32(&w, downlink->boot_timestamp);
+    // No SPP headers or timestamps here: uhf_beacon_prepare() wraps this in an SPP packet, whose secondary header has them
     put_uint8(&w, downlink->last_bootloader);
     serialize_magnetometer(&w, &downlink->magnetometer);
     put_floats(&w, downlink->magnetorquer.duty, TEL_ARRAY_LEN(downlink->magnetorquer.duty));

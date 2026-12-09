@@ -36,8 +36,8 @@ typedef enum uplink_cmd_type {
     SET_KEPLER_COEFF,          // Kepler coefficients (f32[UPLINK_KEPLER_COEFFICIENTS]). MRAM
     SET_UNIX_TIME,             // Unix time in seconds (u32). Direct
     SET_ADCS_OP_MODE,          // tel_adcs_opmode_t (u16); other values reject the uplink. TODO: the sheet doesn't give its handling
-    ADCS_UPDATE_PARAMS,        // uplink_adcs_parameters_t. MRAM
-    SET_PWR_MODE,              // power mode (u16 enum). Direct. TODO: the power mode values aren't defined yet
+    ADCS_UPDATE_PARAMS,        // uplink_adcs_parameters_t (UPLINK_ADCS_PARAMETERS_SIZE bytes). MRAM (saved by ADCS once accepted)
+    SET_PWR_MODE,              // power_override_t (u16: 0 = AUTO, 1 = FORCE_LOW, 2 = FORCE_HIGH); other values reject the uplink. Direct
     // Not on the sheet yet (proposed by ADCS; the ground software must use the same numbers): see the structs below
     SET_ADCS_CONFIG,           // uplink_adcs_config_t (UPLINK_ADCS_CONFIG_SIZE bytes). Saved to MRAM by ADCS
     ADCS_OVERRIDE,             // uplink_adcs_override_t (UPLINK_ADCS_OVERRIDE_SIZE bytes). RAM only
@@ -48,10 +48,8 @@ typedef uint16_t uplink_cmd_type_t;
 
 // Data for ADCS_UPDATE_PARAMS: a TLE's mean elements, in TLE line 2 order, plus its epoch and B*.
 // These are SGP4 mean elements: they must be copied from a TLE as is, not replaced with osculating Kepler elements.
-// TODO: the ADCS command format is still being decided. The sheet adds fields after B* that aren't parsed yet: device
-// rotation matrices for the magnetometer and magnetorquer (int8_t[3]), flip magnetorquer current (3 bits), a B-dot
-// override ("for 1(?) hour, run B-dot only", 1 bit) and a dipole command ("turn off magnetorquers for 1(?) hour",
-// 1 bit). Its total of 36 bytes only covers the fields below
+// The sheet's device rotation, flip-current, B-dot override and dipole fields are not part of this command: they are
+// SET_ADCS_CONFIG and ADCS_OVERRIDE below. The sheet's total of 36 bytes covers only the fields here
 typedef struct {
     double epoch_jd;           // TLE epoch, UTC, as a Julian date (a float32 or whole seconds would lose ~km of position)
     float inclination;         // degrees
@@ -115,7 +113,7 @@ typedef struct {
         uint32_t unix_time;
         uint16_t adcs_op_mode; // a tel_adcs_opmode_t
         uplink_adcs_parameters_t adcs_parameters;
-        uint16_t power_mode;
+        uint16_t power_mode; // a power_override_t
         uplink_adcs_config_t adcs_config;
         uplink_adcs_override_t adcs_override;
     } args;
@@ -151,8 +149,7 @@ bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len
 
 /**
  * Decodes the data of an ADCS_UPDATE_PARAMS command (big-endian, UPLINK_ADCS_PARAMETERS_SIZE bytes). This is the only
- * place that knows its byte layout: uplink_packet_parse() uses it, and so does the ADCS task when it runs the command
- * from the uplink buffer it holds a reference to.
+ * place that knows its byte layout (uplink_packet_parse() uses it).
  *
  * \param data - the command's data (uplink_parsed_cmd_t.data); must be UPLINK_ADCS_PARAMETERS_SIZE bytes
  * \param out - decoded parameters
@@ -160,7 +157,8 @@ bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len
 void uplink_decode_adcs_parameters(const uint8_t *data, uplink_adcs_parameters_t *out);
 
 // Decode the data of a SET_ADCS_CONFIG / ADCS_OVERRIDE command (the only places that know their byte layouts; the
-// ADCS task uses them on the uplink buffer). No validation here: uplink_packet_parse() already checked the uplink.
+// ADCS task uses them on the bytes uplink_commands.c copies into the command). No validation here:
+// uplink_packet_parse() already checked the uplink.
 void uplink_decode_adcs_config(const uint8_t *data, uplink_adcs_config_t *out);
 void uplink_decode_adcs_override(const uint8_t *data, uplink_adcs_override_t *out);
 

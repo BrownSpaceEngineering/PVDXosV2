@@ -57,7 +57,7 @@ struct sensor_reg {
 // JPEG itself
 #define ARDUCAM_MRAM_IMAGE_INFO_OFFSET 0x0
 #define ARDUCAM_MRAM_IMAGE_OFFSET 0x1000
-#define ARDUCAM_MRAM_IMAGE_SIZE 0x60000 // 384 KB, more than the FIFO can hold (OV2640_MAX_FIFO_SIZE)
+#define ARDUCAM_MRAM_IMAGE_SIZE 0x5E000 // 376 KB, a little less than the FIFO can hold; a bigger JPEG fails to save
 
 typedef struct {
     uint32_t length; // Bytes of JPEG at ARDUCAM_MRAM_IMAGE_OFFSET; 0 while a capture is being written

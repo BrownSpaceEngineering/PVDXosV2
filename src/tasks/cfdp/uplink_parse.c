@@ -20,7 +20,7 @@ static const uint32_t command_data_sizes[UPLINK_CMD_COUNT] = {
     [SET_KEPLER_COEFF] = 4 * UPLINK_KEPLER_COEFFICIENTS,
     [SET_UNIX_TIME] = 4,
     [SET_ADCS_OP_MODE] = 2,
-    [ADCS_UPDATE_PARAMS] = UPLINK_ADCS_PARAMETERS_SIZE, // TODO: will change once the ADCS command format is decided (see uplink_adcs_parameters_t)
+    [ADCS_UPDATE_PARAMS] = UPLINK_ADCS_PARAMETERS_SIZE,
     [SET_PWR_MODE] = 2,
     [SET_ADCS_CONFIG] = UPLINK_ADCS_CONFIG_SIZE,
     [ADCS_OVERRIDE] = UPLINK_ADCS_OVERRIDE_SIZE,
@@ -154,6 +154,9 @@ static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
             break;
         case SET_PWR_MODE:
             cmd->args.power_mode = get_uint16(&data);
+            if (cmd->args.power_mode >= NUM_POWER_OVERRIDES) {
+                return true;
+            }
             break;
         case SET_ADCS_CONFIG: {
             uplink_adcs_config_t *const c = &cmd->args.adcs_config;

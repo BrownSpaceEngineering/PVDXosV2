@@ -17,16 +17,16 @@
  * - Settle the task's priority in task_list.c
  *
  * TODO (SPP / CFDP):
- * - spp_wrap() (radio_routing.c) sends a placeholder callsign and zero timestamps on every downlink, beacons and PUSP
- *   directives included. Needs the real callsign before transmitting on UHF
+ * - spp_wrap() (radio_routing.c) sends a placeholder callsign on every downlink, beacons and PUSP directives included.
+ *   Needs the real callsign before transmitting on UHF
  * - More in TODO.md at the repository root
  */
 #include <sys/types.h>
 
 #include "at86rf215.h"
 #include "ccsds/radio_routing.h"
-#include "checks/device_checks.h"
 #include "ccsds/uslp.h"
+#include "checks/device_checks.h"
 #include "drivers/rtc/rtc_driver.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
 #include "logging.h"
@@ -143,6 +143,9 @@ void main_uhf_radio(void *pvParameters) {
 
             uint32_t events = 0;
             xTaskNotifyWait(0, UINT32_MAX, &events, wait);
+            if (events & UHF_EVENT_TX_REQUEST) {
+                uhf_apply_transmit_request(); // uhf_step() below drops to LISTEN if transmit is now off
+            }
 
             const uhf_rx_t rx = uhf_rx_poll(&ctx, events);
             uhf_step(&ctx, &rx);

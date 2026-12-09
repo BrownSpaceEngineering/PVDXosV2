@@ -24,13 +24,12 @@
 #include "libraries/adcs/include/quat.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
 #include "logging.h"
-#include "telemetry/telemetry.h"
 #include "os_delay.h"
 #include "state_machine.h"
 #include "task_list.h"
 #include "tasks/adcs/adcs_persist.h"
-#include "tasks/cfdp/uplink_commands.h"
 #include "tasks/fuel_gauge/fuel_gauge_task.h"
+#include "telemetry/telemetry.h"
 #include "utc.h"
 
 #define DEG_TO_RAD (3.14159265358979f / 180.0f)
@@ -334,25 +333,44 @@ static status_t set_ground_time(const uint32_t unix_time) {
     return SUCCESS;
 }
 
-// The data of a CMD_DATA_UPLINK command, or NULL if it isn't one
+// The data of a CMD_DATA_ADCS_UPLINK command (a copy of the uplinked bytes), or NULL if it isn't one
 static const uint8_t *uplink_data(const command_t *const p_cmd) {
-    if (p_cmd->data_type != CMD_DATA_UPLINK || p_cmd->data.uplink_cmd.header == NULL) {
+    if (p_cmd->data_type != CMD_DATA_ADCS_UPLINK) {
         return NULL;
     }
-    return (const uint8_t *)p_cmd->data.uplink_cmd.header->buff + p_cmd->data.uplink_cmd.buff_offset;
+    return p_cmd->data.adcs_uplink;
 }
 
-// ADCS_UPDATE_PARAMS: a TLE, decoded from the uplink buffer by uplink_parse.c (the one place that knows its layout).
-// offer_tle() checks it; adcs_persist saves it only once body() has accepted it, so a bad TLE is never saved.
-static status_t exec_update_params(const command_t *const p_cmd) {
-    const uint8_t *const data = uplink_data(p_cmd);
-    if (data == NULL) {
+// The last uplinked TLE not yet run, from adcs_uplink_tle() (the CFDP task). A TLE doesn't fit in a command, and the
+// uplink buffer is reused once the uplink is dispatched, so it waits here. A newer uplink replaces one still waiting
+static adcs_tle_t uplinked_tle;
+static bool uplinked_tle_waiting = false;
+
+status_t adcs_uplink_tle(const adcs_tle_t *const tle) {
+    if (tle == NULL) {
         return ERROR_BAD_ARGS;
     }
-    uplink_adcs_parameters_t params;
-    uplink_decode_adcs_parameters(data, &params);
+    taskENTER_CRITICAL();
+    uplinked_tle = *tle;
+    uplinked_tle_waiting = true;
+    taskEXIT_CRITICAL();
+
+    command_t cmd = {.target = p_adcs_task, .operation = OPERATION_ADCS_UPDATE_PARAMS, .data_type = CMD_DATA_NONE, .result = PROCESSING};
+    return enqueue_command(&cmd);
+}
+
+// ADCS_UPDATE_PARAMS: the TLE uplinked with it, decoded by uplink_parse.c (the one place that knows its layout).
+// offer_tle() checks it; adcs_persist saves it only once body() has accepted it, so a bad TLE is never saved.
+static status_t exec_update_params(void) {
     adcs_tle_t tle;
-    adcs_tle_from_uplink(&params, &tle);
+    taskENTER_CRITICAL();
+    const bool waiting = uplinked_tle_waiting;
+    tle = uplinked_tle;
+    uplinked_tle_waiting = false;
+    taskEXIT_CRITICAL();
+    if (!waiting) {
+        return SUCCESS; // two uplinked TLEs in a row: the first command already ran the newer one
+    }
     return offer_tle(&tle);
 }
 
@@ -460,8 +478,8 @@ command_t get_adcs_set_utc_command(const uint32_t unix_time) {
     };
 }
 
-// SET_ADCS_CONFIG and ADCS_OVERRIDE (uplink_parse.h has their formats) arrive as CMD_DATA_UPLINK commands, like
-// ADCS_UPDATE_PARAMS, and are decoded here from the uplink buffer
+// SET_ADCS_CONFIG and ADCS_OVERRIDE (uplink_parse.h has their formats) arrive as CMD_DATA_ADCS_UPLINK commands, a copy
+// of their uplinked bytes, and are decoded here
 void exec_command_adcs(command_t *const p_cmd) {
     if (p_cmd->target != p_adcs_task) {
         fatal("adcs: command target is not adcs! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
@@ -486,8 +504,8 @@ void exec_command_adcs(command_t *const p_cmd) {
             p_cmd->result = set_ground_time(p_cmd->data.unix_time);
             break;
         case OPERATION_ADCS_UPDATE_PARAMS:
-            // An uplinked TLE (CMD_DATA_UPLINK): holds a reference to its uplink buffer, released below
-            p_cmd->result = exec_update_params(p_cmd);
+            // An uplinked TLE, waiting in uplinked_tle (see adcs_uplink_tle())
+            p_cmd->result = exec_update_params();
             break;
         case OPERATION_ADCS_SET_CONFIG:
             p_cmd->result = exec_set_config(p_cmd);
@@ -506,9 +524,6 @@ void exec_command_adcs(command_t *const p_cmd) {
         default:
             fatal("adcs: Invalid operation! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
             break;
-    }
-    if (p_cmd->data_type == CMD_DATA_UPLINK) {
-        uplink_cmd_release(&p_cmd->data.uplink_cmd);
     }
 }
 

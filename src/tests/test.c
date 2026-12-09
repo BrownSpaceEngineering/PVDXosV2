@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ccsds/ccsds.h"
 #include "ccsds/spp.h"
 #include "ccsds/uslp.h"
 #include "cfdp/cfdp_pdu.h"
@@ -21,6 +22,7 @@
 #include "drivers/watchdog/watchdog_driver.h"
 #include "logging.h"
 #include "os_delay.h"
+#include "states.h"
 #include "telemetry/telemetry.h"
 #include "tests/test_pusp.h"
 
@@ -45,6 +47,7 @@ void test_float(void);
 void test_mram(void);
 #endif
 void test_pmb(void);
+void test_states_power(void);
 
 void tests_run(void) {
     #ifdef TEST_SPP
@@ -74,6 +77,9 @@ void tests_run(void) {
     #endif
     #ifdef TEST_PUSP
     test_pusp();
+    #endif
+    #ifdef TEST_STATES
+    test_states_power();
     #endif
     test_log("test results: %d/%d passed", tests_passed, tests_total);
 }
@@ -630,12 +636,14 @@ void test_uslp(void) {
     test_log("----- testing uslp -----\n");
 
     // All frames below have a valid FECF, so each rejection test fails for the reason it names
-    // rather than on the CRC. The CRCs were generated with CRC-16/CCITT-FALSE (Python's binascii.crc_hqx
-    // with a 0xFFFF preset), independently of uslp.c
+    // rather than on the CRC. The 4-octet FECFs were generated with the IEEE 802.3 CRC-32 (Python's
+    // zlib.crc32), stored most significant octet first, independently of uslp.c. Every frame the parser
+    // should accept carries our own SCID (CCSDS_SCID), since frames for other spacecraft are rejected
 
-    // SCID 0xABCD, VCID 5, MAP 3, expedited, 1-octet VC count of 0, rule 111, UPID 0, carrying an
+    // SCID 0x0001, destination, VCID 5, MAP 3, expedited, 1-octet VC count of 0, rule 111, UPID 0, carrying an
     // 8-byte space packet. These are exactly the bytes uslp_mapp_request builds for that packet
-    uint8_t basic[] = {0xCA, 0xBC, 0xD0, 0xA6, 0x00, 0x12, 0x81, 0x00, 0xE0, 0x08, 0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x08, 0x3B};
+    uint8_t basic[] = {0xC0, 0x00, 0x18, 0xA6, 0x00, 0x14, 0x81, 0x00, 0xE0, 0x08, 0x01,
+                       0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0xFD, 0xBF, 0x37, 0x37};
     uint8_t basic_payload[] = {0x08, 0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB};
     uslp_transfer_frame_view_t view;
     bool err;
@@ -644,8 +652,8 @@ void test_uslp(void) {
     err = uslp_transfer_frame_parse(&view, basic, sizeof(basic));
     PVDX_ASSERT_MSG(!err, "basic frame parse\n");
     PVDX_ASSERT_MSG(view.primary_header.version_num == USLP_TFVN, "basic version_num\n");
-    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == 0xABCD, "basic spacecraft_id\n");
-    PVDX_ASSERT_MSG(view.primary_header.src_or_dest == USLP_SCID_IS_SOURCE, "basic src_or_dest\n");
+    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == CCSDS_SCID, "basic spacecraft_id\n");
+    PVDX_ASSERT_MSG(view.primary_header.src_or_dest == USLP_SCID_IS_DESTINATION, "basic src_or_dest\n");
     PVDX_ASSERT_MSG(view.primary_header.virtual_channel_id == 5, "basic virtual_channel_id\n");
     PVDX_ASSERT_MSG(view.primary_header.map_id == 3, "basic map_id\n");
     PVDX_ASSERT_MSG(view.primary_header.end_of_frame_primary_header_flag == 0, "basic end_of_frame_primary_header_flag\n");
@@ -661,15 +669,15 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(view.datafield_len == sizeof(basic_payload), "basic datafield_len\n");
     PVDX_ASSERT_MSG(memcmp(view.datafield, basic_payload, sizeof(basic_payload)) == 0, "basic datafield contents\n");
 
-    // SCID 0xFFFF, destination, VCID 62, MAP 15, sequence controlled, protocol control command,
+    // SCID 0x0001, destination, VCID 62, MAP 15, sequence controlled, protocol control command,
     // 7-octet VC count of 0x00123456789ABCDE, rule 011, UPID 5, a 3-byte payload, and an OCF of 0xDEADBEEF
     test_log("uslp parse max-field frame test:\n");
-    uint8_t max[] = {0xCF, 0xFF, 0xFF, 0xDE, 0x00, 0x17, 0x4F, 0x12, 0x34, 0x56, 0x78, 0x9A,
-                     0xBC, 0xDE, 0x65, 0x11, 0x22, 0x33, 0xDE, 0xAD, 0xBE, 0xEF, 0x9D, 0x14};
+    uint8_t max[] = {0xC0, 0x00, 0x1F, 0xDE, 0x00, 0x19, 0x4F, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC,
+                     0xDE, 0x65, 0x11, 0x22, 0x33, 0xDE, 0xAD, 0xBE, 0xEF, 0x39, 0x19, 0x1C, 0xFB};
     uint8_t max_payload[] = {0x11, 0x22, 0x33};
     err = uslp_transfer_frame_parse(&view, max, sizeof(max));
     PVDX_ASSERT_MSG(!err, "max frame parse\n");
-    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == 0xFFFF, "max spacecraft_id\n");
+    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == CCSDS_SCID, "max spacecraft_id\n");
     PVDX_ASSERT_MSG(view.primary_header.src_or_dest == USLP_SCID_IS_DESTINATION, "max src_or_dest\n");
     PVDX_ASSERT_MSG(view.primary_header.virtual_channel_id == 62, "max virtual_channel_id\n");
     PVDX_ASSERT_MSG(view.primary_header.map_id == 15, "max map_id\n");
@@ -684,12 +692,12 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(view.datafield_len == sizeof(max_payload), "max datafield_len excludes OCF\n");
     PVDX_ASSERT_MSG(memcmp(view.datafield, max_payload, sizeof(max_payload)) == 0, "max datafield contents\n");
 
-    // SCID 0x1234, VCID 1, no VC count at all, and an empty data zone
+    // SCID 0x0001, source, VCID 1, no VC count at all, and an empty data zone
     test_log("uslp parse empty frame test:\n");
-    uint8_t empty[] = {0xC1, 0x23, 0x40, 0x20, 0x00, 0x09, 0x80, 0xE0, 0xD1, 0x4B};
+    uint8_t empty[] = {0xC0, 0x00, 0x10, 0x20, 0x00, 0x0B, 0x80, 0xE0, 0x4A, 0x4F, 0x20, 0x13};
     err = uslp_transfer_frame_parse(&view, empty, sizeof(empty));
     PVDX_ASSERT_MSG(!err, "empty frame parse\n");
-    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == 0x1234, "empty spacecraft_id\n");
+    PVDX_ASSERT_MSG(view.primary_header.spacecraft_id == CCSDS_SCID, "empty spacecraft_id\n");
     PVDX_ASSERT_MSG(view.primary_header.vc_frame_count_length == 0, "empty vc_frame_count_length\n");
     PVDX_ASSERT_MSG(view.primary_header.vc_frame_count == 0, "empty vc_frame_count\n");
     PVDX_ASSERT_MSG(view.datafield_len == 0, "empty datafield_len\n");
@@ -706,8 +714,8 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, basic, USLP_PRIMARY_HEADER_FIXED_SIZE - 1), "input shorter than header rejected\n");
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, basic, 0), "empty input rejected\n");
 
-    // Header claims a 7-octet VC count and an OCF, but the frame length only covers 10 octets
-    uint8_t too_short[] = {0xC0, 0x00, 0x00, 0x00, 0x00, 0x09, 0x0F, 0x00, 0xB4, 0xC0};
+    // Header claims a 7-octet VC count and an OCF, but the frame length only covers 11 octets
+    uint8_t too_short[] = {0xC0, 0x00, 0x10, 0x00, 0x00, 0x0A, 0x0F, 0x5B, 0xC1, 0x22, 0x6C};
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, too_short, sizeof(too_short)), "frame too short for its headers rejected\n");
 
     test_log("uslp parse FECF tests:\n");
@@ -718,7 +726,7 @@ void test_uslp(void) {
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, corrupted, sizeof(corrupted)), "corrupted data zone rejected\n");
 
     memcpy(corrupted, basic, sizeof(basic));
-    corrupted[1] ^= 0x10; // one bit of the spacecraft ID
+    corrupted[3] ^= 0x02; // one bit of the MAP ID (a spacecraft ID bit would be caught by the SCID check instead)
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, corrupted, sizeof(corrupted)), "corrupted header rejected\n");
 
     memcpy(corrupted, basic, sizeof(basic));
@@ -730,23 +738,29 @@ void test_uslp(void) {
     corrupted[0] &= 0x0F; // TFVN 0000 (a TM frame), which is checked before the FECF
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, corrupted, sizeof(corrupted)), "wrong TFVN rejected\n");
 
+    // Same as basic, but addressed to another spacecraft (SCID 0xABCD), with a valid FECF
+    uint8_t other_scid[] = {0xCA, 0xBC, 0xD8, 0xA6, 0x00, 0x14, 0x81, 0x00, 0xE0, 0x08, 0x01,
+                            0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x41, 0x28, 0x18, 0x77};
+    PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, other_scid, sizeof(other_scid)), "frame for another spacecraft rejected\n");
+
     // Same as basic, but with the End of Frame Primary Header flag set (a truncated frame)
-    uint8_t truncated[] = {0xCA, 0xBC, 0xD0, 0xA7, 0x00, 0x12, 0x81, 0x00, 0xE0, 0x08,
-                           0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x73, 0x5A};
+    uint8_t truncated[] = {0xC0, 0x00, 0x18, 0xA7, 0x00, 0x14, 0x81, 0x00, 0xE0, 0x08, 0x01,
+                           0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x60, 0xB0, 0xD6, 0x41};
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, truncated, sizeof(truncated)), "truncated frame rejected\n");
 
     // Same as basic, but with TFDZ construction rule 000, which needs a First Header Pointer
-    uint8_t rule_000[] = {0xCA, 0xBC, 0xD0, 0xA6, 0x00, 0x12, 0x81, 0x00, 0x00, 0x08, 0x01, 0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0x4F, 0xAC};
+    uint8_t rule_000[] = {0xC0, 0x00, 0x18, 0xA6, 0x00, 0x14, 0x81, 0x00, 0x00, 0x08, 0x01,
+                          0xC0, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0xC7, 0x89, 0xB6, 0xDC};
     PVDX_ASSERT_MSG(uslp_transfer_frame_parse(&view, rule_000, sizeof(rule_000)), "TFDZ rule 000 rejected\n");
 
     // VC frame counts are module state that persists between calls, so these tests assume nothing
     // has sent on VCs 5-7 since boot. That holds because tests run before any task is started
     test_log("uslp mapp request rejection tests:\n");
-    uint32_t gmap_id = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | (5u << 4) | 3u;
-    uint32_t gmap_id_bad_tfvn = (0xABCDu << 10) | (5u << 4) | 3u;
-    uint32_t gmap_id_idle_vc = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | ((uint32_t)USLP_IDLE_ONLY_FRAME_INDEX << 4);
-    uint32_t gmap_id_vc6 = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | (6u << 4);
-    uint32_t gmap_id_vc7 = ((uint32_t)USLP_TFVN << 26) | (0xABCDu << 10) | (7u << 4);
+    uint32_t gmap_id = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | (5u << 4) | 3u;
+    uint32_t gmap_id_bad_tfvn = ((uint32_t)CCSDS_SCID << 10) | (5u << 4) | 3u;
+    uint32_t gmap_id_idle_vc = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | ((uint32_t)USLP_IDLE_ONLY_FRAME_INDEX << 4);
+    uint32_t gmap_id_vc6 = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | (6u << 4);
+    uint32_t gmap_id_vc7 = ((uint32_t)USLP_TFVN << 26) | ((uint32_t)CCSDS_SCID << 10) | (7u << 4);
     // Static so a full-size frame doesn't use up the test's stack
     static uint8_t sent[USLP_MAX_FRAME_SIZE];
     size_t sent_len;
@@ -863,8 +877,6 @@ void test_telemetry_downlink(void) {
     bool err;
 
     memset(&downlink, 0, sizeof(downlink));
-    downlink.timestamp = 0x01020304;
-    downlink.boot_timestamp = 0x0A0B0C0D;
     downlink.last_bootloader = 2;
     downlink.magnetometer.revid_register = 0x5A;
     downlink.magnetometer.bist_register = 0xA5;
@@ -908,15 +920,15 @@ void test_telemetry_downlink(void) {
     downlink.os_errors.error_timestamps[7] = 0x11223344;
 
     // The expected bytes below were generated with Python's struct module, independently of telemetry.c.
-    // Each assert costs RAM in the test image, so rather than comparing all 512 bytes, these check one section
+    // Each assert costs RAM in the test image, so rather than comparing every byte, these check one section
     // near the start, one in the middle, and the last field, which together pin down every field's size and order
-    // Magnetometer, right after the 8 bytes of timestamps and the 1-byte last bootloader
+    // Magnetometer, right after the 1-byte last bootloader
     uint8_t expected_mag[] = {0x5A, 0xA5,                                                              // revid, bist
                               0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFE, 0x12, 0x34, 0x56, 0x78,  // raw
                               0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00}; // gain adjusted
     // S-band health and last transmission timestamp
     uint8_t expected_sband[] = {TEL_DEVICE_STATUS_BROKEN, 0xDE, 0xAD, 0xBE, 0xEF};
-    // End of the ADCS section: opmode, flags, filter resets and TLE epoch, after its 15 floats
+    // ADCS opmode, flags, filter resets and TLE epoch, after its 15 floats
     uint8_t expected_adcs_tail[] = {0x01, 0x09, 0x01, 0x02, 0xCA, 0xFE, 0xF0, 0x0D};
     // ADCS rejects, right after the TLE epoch: 9 uint16 counters, the 3-byte photodiode mask, TLE accepted / rejected /
     // last reason, orbit fail streak and reason, gyro fail streak (29 bytes)
@@ -937,28 +949,27 @@ void test_telemetry_downlink(void) {
     memset(buf, 0xEE, sizeof(buf)); // nonzero, so we can tell the spare bytes were zeroed
     err = telemetry_downlink_serialize(&downlink, buf, sizeof(buf));
     PVDX_ASSERT_MSG(!err, "downlink serialize\n");
-    uint8_t expected_timestamps[] = {0x01, 0x02, 0x03, 0x04, 0x0A, 0x0B, 0x0C, 0x0D}; // timestamp, boot timestamp
-    PVDX_ASSERT_MSG(memcmp(&buf[0], expected_timestamps, sizeof(expected_timestamps)) == 0, "downlink timestamps (no spp headers)\n");
-    PVDX_ASSERT_MSG(buf[8] == 2, "downlink last bootloader\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[9], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
-    PVDX_ASSERT_MSG(buf[81] == 0xAB && buf[82] == 0xCD, "downlink last photodiode (uint16)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[113], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
-    PVDX_ASSERT_MSG(buf[218] == 0x55 && buf[219] == 0x66 && buf[220] == 0x77 && buf[221] == 0x88,
+    PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 492, "downlink is a 512-byte packet minus its 20 bytes of SPP headers\n");
+    PVDX_ASSERT_MSG(buf[0] == 2, "downlink last bootloader (no spp headers or timestamps)\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[1], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
+    PVDX_ASSERT_MSG(buf[73] == 0xAB && buf[74] == 0xCD, "downlink last photodiode (uint16)\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[105], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
+    PVDX_ASSERT_MSG(buf[210] == 0x55 && buf[211] == 0x66 && buf[212] == 0x77 && buf[213] == 0x88,
                     "downlink last transition time (uint32)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[285], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[293], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[322], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[277], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[285], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[314], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
     // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
-    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 225 && TEL_DOWNLINK_OFF_COMMANDS == 338 && TEL_DOWNLINK_OFF_MRAM == 402 &&
-                        TEL_DOWNLINK_OFF_OS_ERRORS == 439 && TEL_DOWNLINK_USED_SIZE == 479,
+    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 217 && TEL_DOWNLINK_OFF_COMMANDS == 330 && TEL_DOWNLINK_OFF_MRAM == 394 &&
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 431 && TEL_DOWNLINK_USED_SIZE == 471,
                     "downlink layout table\n");
-    PVDX_ASSERT_MSG(buf[398] == 0xCA && buf[399] == 0xFE && buf[400] == 0xBA && buf[401] == 0xBE,
+    PVDX_ASSERT_MSG(buf[390] == 0xCA && buf[391] == 0xFE && buf[392] == 0xBA && buf[393] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
-    PVDX_ASSERT_MSG(buf[402] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[475] == 0x11 && buf[476] == 0x22 && buf[477] == 0x33 && buf[478] == 0x44, "downlink last os error timestamp\n");
+    PVDX_ASSERT_MSG(buf[394] == 0x39, "downlink mram status (1 byte)\n");
+    PVDX_ASSERT_MSG(buf[467] == 0x11 && buf[468] == 0x22 && buf[469] == 0x33 && buf[470] == 0x44, "downlink last os error timestamp\n");
 
     bool spare_zeroed = true;
-    for (size_t i = 479; i < TELEMETRY_DOWNLINK_SIZE; i++) {
+    for (size_t i = 471; i < TELEMETRY_DOWNLINK_SIZE; i++) {
         spare_zeroed = spare_zeroed && buf[i] == 0;
     }
     PVDX_ASSERT_MSG(spare_zeroed, "downlink spare bytes zeroed\n");
@@ -971,16 +982,26 @@ void test_telemetry_downlink(void) {
 }
 
     // Offsets of fields in a serialized downlink, from the order in telemetry_downlink_serialize()
-    #define TEL_OFF_LAST_BOOTLOADER 8
-    #define TEL_OFF_GYRO_RATE 95
-    #define TEL_OFF_GYRO_HEALTH 107
-    #define TEL_OFF_DISPLAY_HEALTH 111
-    #define TEL_OFF_UHF_HEALTH 112
-    #define TEL_OFF_EPS 118 // charge, voltage, current, temperature; 4 floats each
-    #define TEL_OFF_STATE_HISTORY 182
-    #define TEL_OFF_TRANSITION_TIMES 190
-    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 338
-    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 402: status, reflash count, reflash timestamps
+    #define TEL_OFF_LAST_BOOTLOADER 0
+    #define TEL_OFF_MAG_RAW 3   // after revid and bist
+    #define TEL_OFF_MAG_GAIN 15 // gain-adjusted readings
+    #define TEL_OFF_MAGNETORQUER 27
+    #define TEL_OFF_PHOTODIODE 39
+    #define TEL_OFF_GYRO_RAW 75
+    #define TEL_OFF_GYRO_RATE 87
+    #define TEL_OFF_GYRO_HEALTH 99
+    #define TEL_OFF_CAMERA 100 // health, last capture succeeded, resolution
+    #define TEL_OFF_DISPLAY_HEALTH 103
+    #define TEL_OFF_UHF_HEALTH 104
+    #define TEL_OFF_SBAND 105 // health, last transmission timestamp
+    #define TEL_OFF_EPS 110   // charge, voltage, current, temperature; 4 floats each
+    #define TEL_OFF_STATE_HISTORY 174
+    #define TEL_OFF_TRANSITION_TIMES 182
+    #define TEL_OFF_STATE_INPUTS 214
+    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 217: position, attitude, gyro bias, covariance diag, opmode, ...
+    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 285: sensor and orbit checks, 29 bytes
+    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 330
+    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 394: status, reflash count, reflash timestamps
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {
@@ -1018,6 +1039,15 @@ void test_telemetry_setters(void) {
     PVDX_ASSERT_MSG(downlink.gyro.health == TEL_DEVICE_STATUS_OK, "gyro OK after a good read\n");
     telemetry_update_gyro_data(NULL);
 
+    // Display health from a command's result
+    telemetry_update_display_result(SUCCESS);
+    telemetry_collect(&downlink);
+    ok = downlink.display_health == TEL_DEVICE_STATUS_OK;
+    telemetry_update_display_result(ERROR_TASK_DISABLED);
+    telemetry_collect(&downlink);
+    ok = ok && downlink.display_health == TEL_DEVICE_STATUS_DISABLED;
+    PVDX_ASSERT_MSG(ok, "display health from command results\n");
+
     telemetry_update_display_data(TEL_DEVICE_STATUS_BROKEN);
     telemetry_update_uhf_data(TEL_DEVICE_STATUS_OK);
 
@@ -1037,9 +1067,43 @@ void test_telemetry_setters(void) {
         telemetry_update_command(0xC0000000u + i);
     }
 
-    tel_mram_data_t mram = {.status = 0x39, .reflash_count = 3};
-    mram.reflash_timestamps[7] = 0x01020304;
-    telemetry_update_mram_data(&mram);
+    static const uint32_t reflash_times[8] = {[7] = 0x01020304};
+    telemetry_update_reflashes(3, reflash_times);
+    telemetry_update_mram_status(0x39);
+
+    telemetry_update_magnetometer_readings(&(mag_raw_reading_t){.x = 1, .y = -2, .z = 0x12345678},
+                                           &(mag_data_t){.x = 1.0f, .y = -2.5f, .z = 0.15625f});
+    telemetry_update_magnetorquer_data(&(mag_torque_input_t){.x = 0.5f, .y = -1.0f, .z = 0.25f});
+
+    uint16_t photodiodes[PHD_COUNT];
+    for (size_t i = 0; i < PHD_COUNT; i++) {
+        photodiodes[i] = (uint16_t)(0x0101u * i + 1);
+    }
+    telemetry_update_photodiode_data(photodiodes);
+
+    telemetry_update_sband_data(TEL_DEVICE_STATUS_BROKEN, 0xDEADBEEF);
+
+    tel_adcs_data_t adcs = {
+        .opmode = TEL_ADCS_OPMODE_DETUMBLE_ONLY,
+        .flags = TEL_ADCS_FLAG_POINTING | TEL_ADCS_FLAG_TLE_LOADED,
+        .filter_resets = 0x0102,
+        .tle_epoch_unix_time = 0xCAFEF00D,
+    };
+    adcs.position[0] = -2.5f;
+    adcs.covariance_diag[5] = 0.15625f;
+    adcs.rej_pd_total = 0xABCD;
+    adcs.gyro_fail_streak = 0x0007;
+    telemetry_update_adcs_data(&adcs);
+
+    // A good capture, then a failed one, which must be what's sent
+    telemetry_update_camera_data(SUCCESS, 1);
+    telemetry_collect(&downlink);
+    PVDX_ASSERT_MSG(downlink.camera.health == TEL_DEVICE_STATUS_OK && downlink.camera.last_capture_succeeded,
+                    "camera OK after a capture\n");
+    telemetry_update_camera_data(ERROR_SANITY_CHECK_FAILED, 2);
+
+    // Bits 0, 9 and 12
+    telemetry_update_state_inputs(&(input_t){.in_sunlight = true, .utc_valid = true, .safe_to_disable_radio = true});
 
     tel_collect_and_serialize(&downlink, buf);
 
@@ -1074,34 +1138,77 @@ void test_telemetry_setters(void) {
 
     PVDX_ASSERT_MSG(
         buf[TEL_OFF_MRAM] == 0x39 && tel_be32_is(&buf[TEL_OFF_MRAM + 1], 3) && tel_be32_is(&buf[TEL_OFF_MRAM + 5 + 28], 0x01020304),
-        "mram data\n");
+        "mram data (status doesn't clear the reflashes)\n");
+
+    PVDX_ASSERT_MSG(tel_be32_is(&buf[TEL_OFF_MAG_RAW], 1) && tel_be32_is(&buf[TEL_OFF_MAG_RAW + 4], 0xFFFFFFFEu) &&
+                        tel_be32_is(&buf[TEL_OFF_MAG_RAW + 8], 0x12345678) && tel_be_float_is(&buf[TEL_OFF_MAG_GAIN], 1.0f) &&
+                        tel_be_float_is(&buf[TEL_OFF_MAG_GAIN + 4], -2.5f) && tel_be_float_is(&buf[TEL_OFF_MAG_GAIN + 8], 0.15625f),
+                    "magnetometer readings\n");
+    PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_OFF_MAGNETORQUER], 0.5f) && tel_be_float_is(&buf[TEL_OFF_MAGNETORQUER + 4], -1.0f) &&
+                        tel_be_float_is(&buf[TEL_OFF_MAGNETORQUER + 8], 0.25f),
+                    "magnetorquer duty\n");
+
+    ok = true;
+    for (size_t i = 0; i < PHD_COUNT; i++) {
+        ok = ok && buf[TEL_OFF_PHOTODIODE + 2 * i] == (uint8_t)(photodiodes[i] >> 8) &&
+            buf[TEL_OFF_PHOTODIODE + 2 * i + 1] == (uint8_t)photodiodes[i];
+    }
+    PVDX_ASSERT_MSG(ok, "photodiode codes, in order\n");
+
+    PVDX_ASSERT_MSG(buf[TEL_OFF_SBAND] == TEL_DEVICE_STATUS_BROKEN && tel_be32_is(&buf[TEL_OFF_SBAND + 1], 0xDEADBEEF), "sband data\n");
+
+    // opmode 1, flags 0x11, filter resets 0x0102, TLE epoch, after the 15 floats
+    static const uint8_t adcs_tail[] = {0x01, 0x11, 0x01, 0x02, 0xCA, 0xFE, 0xF0, 0x0D};
+    PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_OFF_ADCS], -2.5f) && tel_be_float_is(&buf[TEL_OFF_ADCS + 56], 0.15625f) &&
+                        memcmp(&buf[TEL_OFF_ADCS + 60], adcs_tail, sizeof(adcs_tail)) == 0,
+                    "adcs data\n");
+    PVDX_ASSERT_MSG(buf[TEL_OFF_ADCS_REJECTS + 16] == 0xAB && buf[TEL_OFF_ADCS_REJECTS + 17] == 0xCD &&
+                        buf[TEL_OFF_ADCS_REJECTS + 27] == 0x00 && buf[TEL_OFF_ADCS_REJECTS + 28] == 0x07,
+                    "adcs rejects\n");
+
+    // 1.0, -2.5 and 0.15625 dps at 1600 counts per dps
+    PVDX_ASSERT_MSG(tel_be32_is(&buf[TEL_OFF_GYRO_RAW], 1600) && tel_be32_is(&buf[TEL_OFF_GYRO_RAW + 4], (uint32_t)-4000) &&
+                        tel_be32_is(&buf[TEL_OFF_GYRO_RAW + 8], 250),
+                    "gyro raw counts from the rates\n");
+    PVDX_ASSERT_MSG(
+        buf[TEL_OFF_CAMERA] == TEL_DEVICE_STATUS_BROKEN && buf[TEL_OFF_CAMERA + 1] == TELEMETRY_FALSE && buf[TEL_OFF_CAMERA + 2] == 2,
+        "camera broken after a failed capture\n");
+    PVDX_ASSERT_MSG(buf[TEL_OFF_STATE_INPUTS] == 0x01 && buf[TEL_OFF_STATE_INPUTS + 1] == 0x12 && buf[TEL_OFF_STATE_INPUTS + 2] == 0x00,
+                    "state inputs packed as bits\n");
 
     test_log("telemetry call site tests:\n");
     // An uplink with no commands ("PVDXGS", message size 0, 0 commands, timestamp 0x0A0B0C0D) records its timestamp;
     // one from another callsign doesn't. No commands, so nothing is enqueued before the scheduler starts
     static uint8_t uplink[] = {'P', 'V', 'D', 'X', 'G', 'S', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x0C, 0x0D};
-    cfdp_buff_header_t uplink_buff = {.buff = uplink};
-    uplink_commands_dispatch(&uplink_buff, sizeof(uplink));
+    uplink_commands_dispatch(uplink, sizeof(uplink));
     uplink[0] = 'X';
     uplink[15] = 0xFF;
-    uplink_commands_dispatch(&uplink_buff, sizeof(uplink));
+    uplink_commands_dispatch(uplink, sizeof(uplink));
     tel_collect_and_serialize(&downlink, buf);
     PVDX_ASSERT_MSG(tel_be32_is(&buf[TEL_OFF_COMMANDS], 0x0A0B0C0D) && tel_be32_is(&buf[TEL_OFF_COMMANDS + 4], 0xC0000010u),
                     "uplink timestamp recorded, rejected uplink not\n");
 
     // Re-running a device check publishes its result. Each starts from a value the check can never publish, so a check
     // that didn't publish fails. UHF isn't re-checked: that would reset the radio after the burn sequence set it up
-    telemetry_update_mram_data(&(tel_mram_data_t){.status = 0xFF});
+    telemetry_update_mram_status(0xFF);
     telemetry_update_display_data(TEL_DEVICE_STATUS_DISABLED);
     uncheck_device(MRAM_ID);
     bool mram_okay = check_device(MRAM_ID);
     uncheck_device(DISPLAY_ID);
     bool display_okay = check_device(DISPLAY_ID);
+    telemetry_update_magnetometer_registers(0xFF, 0x01); // 0x01: a BIST read always has STE (bit 7) set
+    uncheck_device(MAGNETOMETER_ID);
+    bool magnetometer_okay = check_device(MAGNETOMETER_ID);
     tel_collect_and_serialize(&downlink, buf);
     // All three MRAMs OK is 0b010101: each chip's state in its own 2 bits
-    PVDX_ASSERT_MSG(buf[TEL_OFF_MRAM] != 0xFF && (buf[TEL_OFF_MRAM] == 0x15) == mram_okay, "mram check publishes status\n");
+    PVDX_ASSERT_MSG(buf[TEL_OFF_MRAM] != 0xFF && (buf[TEL_OFF_MRAM] == 0x15) == mram_okay && tel_be32_is(&buf[TEL_OFF_MRAM + 1], 3),
+                    "mram check publishes status, keeps reflashes\n");
     PVDX_ASSERT_MSG(buf[TEL_OFF_DISPLAY_HEALTH] == (display_okay ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN),
                     "display check publishes health\n");
+    // A magnetometer that answered ran the self test, whose result has STE and the BW/BP settings in its low bits
+    PVDX_ASSERT_MSG(buf[TEL_OFF_LAST_BOOTLOADER + 1] == (magnetometer_okay ? RM3100_REVID_VALUE : 0) &&
+                        (magnetometer_okay ? (buf[TEL_OFF_LAST_BOOTLOADER + 2] & 0x8F) == 0x8F : buf[TEL_OFF_LAST_BOOTLOADER + 2] == 0),
+                    "magnetometer check publishes REVID and BIST\n");
 }
 
 void test_uplink_parse(void) {
@@ -1169,6 +1276,12 @@ void test_uplink_parse(void) {
     err = uplink_packet_parse(&packet, empty, sizeof(empty));
     PVDX_ASSERT_MSG(!err && packet.n_cmds == 0, "no commands\n");
 
+    // One set unix time command, 1795000000
+    uint8_t unix_time[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x01,
+                           0x02, 0x03, 0x04, 0x00, 0x09, 0x00, 0x00, 0x00, 0x04, 0x6A, 0xFD, 0x86, 0xC0};
+    err = uplink_packet_parse(&packet, unix_time, sizeof(unix_time));
+    PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_UNIX_TIME && packet.cmds[0].args.unix_time == 1795000000u, "unix time\n");
+
     // One set ADCS opmode command, detumble only (1)
     uint8_t opmode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                         0x01, 0x02, 0x03, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01};
@@ -1177,6 +1290,14 @@ void test_uplink_parse(void) {
                     "adcs opmode\n");
     opmode[sizeof(opmode) - 1] = TEL_ADCS_OPMODE_COUNT;
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, opmode, sizeof(opmode)), "unknown adcs opmode rejected\n");
+
+    // One set power mode command, FORCE_HIGH (2)
+    uint8_t pwr_mode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+                          0x01, 0x02, 0x03, 0x04, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02};
+    err = uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode));
+    PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_PWR_MODE && packet.cmds[0].args.power_mode == FORCE_HIGH, "power mode\n");
+    pwr_mode[sizeof(pwr_mode) - 1] = NUM_POWER_OVERRIDES;
+    PVDX_ASSERT_MSG(uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode)), "unknown power mode rejected\n");
 
     // One send IV curve command, whose one byte of data has no meaning
     uint8_t send_iv[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01,
@@ -1193,7 +1314,7 @@ void test_uplink_parse(void) {
     for (size_t i = sizeof(display_header); i < sizeof(display); i++) {
         display[i] = (uint8_t)(i * 7);
     }
-    PVDX_ASSERT_MSG(sizeof(display) <= CFDP_LARGE_BUFF_SZ, "display uplink fits in the CFDP large buffer\n");
+    PVDX_ASSERT_MSG(sizeof(display) <= CFDP_FILE_BUFF_SZ, "display uplink fits in the CFDP file buffer\n");
     err = uplink_packet_parse(&packet, display, sizeof(display));
     PVDX_ASSERT_MSG(!err, "display parse\n");
     PVDX_ASSERT_MSG(packet.cmds[0].type == UPDATE_DISPLAY, "display type\n");
@@ -1277,6 +1398,35 @@ __attribute__((noinline)) static void float_vec_scale(float *v, int len, float k
     for (int i = 0; i < len; i++) {
         v[i] *= k;
     }
+}
+
+// The ground's power override against the battery level, through the real transition functions. FORCE_HIGH's expiry is
+// timed by the task manager, which doesn't run before the scheduler starts, so it isn't covered here
+void test_states_power(void) {
+    test_log("----- testing state machine power override -----\n");
+    init_states();
+    const transition_checker_t idle = mission_states[STATE_IDLE].fetch_next_state;
+    const transition_checker_t low_power = mission_states[STATE_LOW_POWER_IDLE].fetch_next_state;
+    // Battery levels either side of LOW_BATTERY_LEVEL and RECOVERED_BATTERY_LEVEL in states.c
+    const input_t low = {.battery_level = 0.0f};
+    const input_t full = {.battery_level = 1.0f};
+
+    input_t in = low;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE && low_power(&in) == STATE_LOW_POWER_IDLE, "AUTO: low battery -> low power\n");
+    in = full;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_IDLE && low_power(&in) == STATE_IDLE, "AUTO: full battery -> idle\n");
+
+    in = full;
+    in.power_state_override = FORCE_LOW;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE && low_power(&in) == STATE_LOW_POWER_IDLE, "FORCE_LOW: low power, battery full\n");
+
+    in = low;
+    in.power_state_override = FORCE_HIGH;
+    PVDX_ASSERT_MSG(low_power(&in) == STATE_IDLE && idle(&in) == STATE_IDLE, "FORCE_HIGH: out of low power, battery low\n");
+    in.uhf_pass_pending = true;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_UHF_PASS, "FORCE_HIGH: pass taken with the battery low\n");
+    in.power_state_override = AUTO;
+    PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE, "AUTO: no pass with the battery low\n");
 }
 
 void test_float(void) {

@@ -73,9 +73,6 @@ void main_adcs(void *pvParameters);
 
 /* ---------- COMMANDS ---------- */
 
-// TODO(blocked on uplink dispatcher): send these for the SET_ADCS_OP_MODE, SET_UNIX_TIME and ADCS_UPDATE_PARAMS uplink commands
-// (the last through adcs_tle_from_uplink())
-
 /**
  * \fn adcs_tle_from_uplink
  *
@@ -86,6 +83,18 @@ void main_adcs(void *pvParameters);
  * \param tle the TLE to fill
  */
 void adcs_tle_from_uplink(const uplink_adcs_parameters_t *const params, adcs_tle_t *const tle);
+
+/**
+ * \fn adcs_uplink_tle
+ *
+ * \brief Hands an uplinked TLE (ADCS_UPDATE_PARAMS) to the ADCS task: keeps a copy, then queues the command that
+ *      offers it to `body()`. A TLE uplinked before the last one has run replaces it. Called by the CFDP task
+ *
+ * \param tle the TLE, from `adcs_tle_from_uplink()`. Copied, so it needn't outlive the call
+ *
+ * \returns the status of queueing the command
+ */
+status_t adcs_uplink_tle(const adcs_tle_t *const tle);
 
 /**
  * \fn get_adcs_do_point_command
