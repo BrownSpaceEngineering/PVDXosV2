@@ -73,9 +73,6 @@ void main_adcs(void *pvParameters);
 
 /* ---------- COMMANDS ---------- */
 
-// TODO(blocked on uplink dispatcher): send these for the SET_ADCS_OP_MODE, SET_UNIX_TIME and ADCS_UPDATE_PARAMS uplink commands
-// (the last through adcs_tle_from_uplink())
-
 /**
  * \fn adcs_tle_from_uplink
  *
@@ -86,6 +83,18 @@ void main_adcs(void *pvParameters);
  * \param tle the TLE to fill
  */
 void adcs_tle_from_uplink(const uplink_adcs_parameters_t *const params, adcs_tle_t *const tle);
+
+/**
+ * \fn adcs_uplink_tle
+ *
+ * \brief Hands an uplinked TLE (ADCS_UPDATE_PARAMS) to the ADCS task: keeps a copy, then queues the command that
+ *      offers it to `body()`. A TLE uplinked before the last one has run replaces it. Called by the CFDP task
+ *
+ * \param tle the TLE, from `adcs_tle_from_uplink()`. Copied, so it needn't outlive the call
+ *
+ * \returns the status of queueing the command
+ */
+status_t adcs_uplink_tle(const adcs_tle_t *const tle);
 
 /**
  * \fn get_adcs_do_point_command
@@ -249,7 +258,8 @@ status_t adcs_get_time(int *const unix_time, int *const jd_scalar, float *const 
  *
  * \brief Brings up MRAM and restores the saved UTC, then the saved TLE. The TLE is skipped if there is no saved UTC,
  *      or if its epoch is too far from that UTC. The restored UTC is behind by however long the reboot took (plus
- *      up to one save period) until the next time sync.
+ *      up to one save period) until the next time sync, so it is only used for the TLE age check: body() isn't told
+ *      the time is valid (no pointing) until the ground sends the time (see time_from_ground in adcs_task.c).
  *
  * \warning must be called after `body_reset()`, which would otherwise discard the restored TLE
  */
@@ -258,7 +268,8 @@ void adcs_restore_state(void);
 /**
  * \fn adcs_save_state
  *
- * \brief Saves UTC to MRAM once per save period. Should be called every step. A TLE is saved when `body()` accepts it.
+ * \brief Saves UTC to MRAM once per save period, retrying a failed save (e.g. refused in low power idle) sooner.
+ *      Should be called every step. A TLE is saved when `body()` accepts it.
  */
 void adcs_save_state(void);
 
@@ -277,11 +288,12 @@ void adcs_drive_magnetorquers(const float *const currents);
 /**
  * \fn adcs_publish_telemetry
  *
- * \brief Publishes the current ADCS estimate for telemetry
+ * \brief Publishes the current ADCS estimate, checks and configuration to the telemetry cache (the beacon), and
+ *      the magnetorquer duty last applied
  */
 void adcs_publish_telemetry(void);
 
-// TODO(blocked on downlink assembler): call this when building tel_downlink_t
+// Not needed for the beacon, which is fed by adcs_publish_telemetry() through telemetry_update_adcs_data()
 /**
  * \fn adcs_get_telemetry
  *

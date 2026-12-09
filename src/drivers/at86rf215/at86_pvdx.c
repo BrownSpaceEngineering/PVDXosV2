@@ -16,7 +16,7 @@ burn_at86_init_pvdx(struct at86rf215 *radio)
   }
   radio->clko_os      = AT86RF215_RF_CLKO_OFF;
   radio->clk_drv      = AT86RF215_RF_DRVCLKO2;
-  radio->rf_femode_09 = AT86RF215_RF_FEMODE0;
+  radio->rf_femode_09 = AT86_FEMODE_RX;
   radio->rf_femode_24 = AT86RF215_RF_FEMODE0;
   radio->xo_fs        = 0;
   radio->xo_trim      = 0;

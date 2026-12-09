@@ -59,8 +59,15 @@ scratch/
 # Bootloader build artifacts (the ASF Makefile there is tracked) and generated linker scripts
 bootloader/ASF/gcc/*
 !bootloader/ASF/gcc/Makefile
+bootloader/src/bootloader_flash[0-9]*.ld
+bootloader/src/preboot_flash.ld
+bootloader/src/bootloader_index.h
+# Linker scripts the generator wrote before its outputs were renamed (left behind in older checkouts)
 bootloader/src/stage2_flash[0-9]*.ld
 bootloader/src/stage1_flash.ld
 
 # Python bytecode from scripts/
 __pycache__/
+
+# generated per run by adcs-c tools/pvdxos/board_run.py
+src/tasks/adcs/adcs_mock_args.h

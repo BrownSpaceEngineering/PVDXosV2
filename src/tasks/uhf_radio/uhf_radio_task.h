@@ -10,6 +10,7 @@
 #include "globals.h"
 #include "pusp.h"
 #include "queue.h"
+#include "states.h"
 
 #define UHF_RADIO_TASK_STACK_SIZE 1024 // Size of the stack in words (multiply by 4 to get bytes)
 #define RADIO_PAYLOAD_MAX_SIZE 512     // Largest SPP user data field (e.g. one CFDP PDU) the radio task sends or receives
@@ -23,8 +24,11 @@
 // TODO(temp): placeholder RF settings, copied from the burn sequence except for the PHY (the burn sequence uses its own
 // link config, which the radio task doesn't have). All three must match the ground station and be confirmed on hardware
 #define UHF_FREQ_HZ 437765000UL
-#define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps. Not yet related to the real output power of the board
+#define UHF_TX_POWER 0
 #define UHF_PHY_CONFIG AT86_MR_FSK
+#define UHF_PHY_IS_RAW (UHF_PHY_CONFIG == AT86_MR_FSK)
+// TODO(temp): placeholder. RAW mode has no PHR, so every uplink frame must be exactly this many bytes
+#define UHF_RX_FRAME_LEN 512 // bytes AFTER SFD
 
 #define UHF_STATE_TIMEOUT_MS 50 // How long uhf_chip_setup() waits for the radio to change state
 #define UHF_SETUP_RETRY_MS 5000 // How long to wait before retrying a failed uhf_chip_setup(). Less than the watchdog timeout
@@ -37,10 +41,11 @@
 #define UHF_EVENT_DOWNLINK (1u << 0)
 #define UHF_EVENT_IRQ (1u << 1) // Set by uhf_radio_irq_handler(), the task then calls uhf_read_irqs()
 // Set by uhf_irqs_to_events(). After RXFE or TXFE the radio is in TXPREP
-#define UHF_EVENT_RXFE (1u << 2)      // A frame was received
-#define UHF_EVENT_TXFE (1u << 3)      // A frame was sent
-#define UHF_EVENT_TXRDY (1u << 4)     // The radio reached TXPREP. Masked from the pin, so only seen alongside another IRQ
-#define UHF_EVENT_CFDP_DONE (1u << 5) // CFDP has nothing more to send for now, see radio_cfdp_turn_done()
+#define UHF_EVENT_RXFE (1u << 2)       // A frame was received
+#define UHF_EVENT_TXFE (1u << 3)       // A frame was sent
+#define UHF_EVENT_TXRDY (1u << 4)      // The radio reached TXPREP. Masked from the pin, so only seen alongside another IRQ
+#define UHF_EVENT_CFDP_DONE (1u << 5)  // CFDP has nothing more to send for now, see radio_cfdp_turn_done()
+#define UHF_EVENT_TX_REQUEST (1u << 6) // uhf_request_transmit() asked to turn transmit on or off
 
 // PUSP link timing. TODO: tune on hardware. The retry period must cover a whole round trip: our frame's airtime, the
 // ground station's RX/TX turnaround and its reply's airtime
@@ -50,9 +55,12 @@
 #define UHF_TX_WINDOW_MS 10000     // Longest ESTABLISH_SEND keeps the turn before yielding, if CFDP never says it's done
 #define UHF_BEACON_PERIOD_MS 60000 // Time from the end of one beacon burst to the start of the next
 #define UHF_BEACON_BURST_MS 10000  // How long BEACON keeps re-sending the beacon frame
-// Longest a polled transmit waits for its frame to go out. DATASHEET(verify): assumes the MR-FSK config's RSC FEC is rate
-// 1/2, so a ~540 byte beacon frame at 50 ksym/s takes ~175 ms on air. Confirm the real airtime on hardware
 #define UHF_TX_TIMEOUT_MS 500
+// Shortest time from the end of a frame from the ground to our next transmission, so that a half-duplex ground station
+// is receiving again. pvdx_trx.py (gr-osmosdr) is deaf for about 0.55-0.62 s after its burst: gr-osmosdr sends about
+// 330 ms of silence before it stops TX, then reopening RX takes about 206 ms (measured). TODO: agree with the ground
+#define UHF_TURNAROUND_MS 750
+_Static_assert(UHF_TURNAROUND_MS < UHF_RETRY_MS, "a reply must go out before the ground re-sends what it answers");
 _Static_assert(UHF_TX_WINDOW_MS < UHF_LINK_TIMEOUT_MS, "ESTABLISH_SEND receives nothing, so it must yield before the link times out");
 
 // IRQ status of the sub-1 GHz radio and baseband core
@@ -122,6 +130,8 @@ struct uhf_ctx {
     TickType_t next_beacon;    // Absolute tick at which LISTEN goes to BEACON
     TickType_t beacon_end;     // Absolute tick at which BEACON stops sending and goes back to LISTEN, set by LISTEN
     TickType_t yield_deadline; // Absolute tick at which ESTABLISH_SEND yields, set on entering it
+    bool sband_pass;           // Type of the current pass, from PUSP_NOTIF_SBAND_PASS on the SYN that opened it
+    bool rx_only_pass;         // The last SYN had PUSP_NOTIF_RX_ONLY_PASS: stay in ESTABLISH_RECV and send nothing
 };
 
 extern const uhf_state_desc_t uhf_state_descs[UHF_STATE_COUNT];
@@ -145,11 +155,28 @@ bool uhf_rx_is_pusp(const uhf_rx_t *rx, pusp_directive_t dir);
 /**
  * Acts on the PUSP_NOTIF_* flags of a directive from the ground: PUSP_NOTIF_DISABLE_TX / PUSP_NOTIF_ENABLE_TX turn
  * transmitting off and on. Both at once is ignored (logged), as are unknown bits. Transmit starts enabled at boot, so a
- * reset re-enables it (uhf_radio_task.c)
+ * reset re-enables it. A PUSP_NOTIF_POWER_* value other than NO_CHANGE is sent to the state machine as the power
+ * override, whatever the transmit flags (uhf_radio_task.c)
  *
  * \return true if this changed whether transmit is enabled
  */
 bool dispatch_pusp_immediate_cmd(uint8_t notifs);
+
+/**
+ * Decodes the PUSP_NOTIF_POWER_* field of notifs (uhf_radio_task.c)
+ *
+ * \return true and the override in *mode, or false for PUSP_NOTIF_POWER_NO_CHANGE (*mode untouched)
+ */
+bool pusp_notif_power_override(uint8_t notifs, power_override_t *mode);
+
+/**
+ * Turns transmit on or off from another task, as PUSP_NOTIF_ENABLE_TX / PUSP_NOTIF_DISABLE_TX would: the backup path
+ * for the TRANSMIT_ON_OFF uplink command. The UHF task applies it on its next wake-up (uhf_radio_task.c)
+ */
+void uhf_request_transmit(bool enable);
+
+// Run by the UHF task on UHF_EVENT_TX_REQUEST: applies the last uhf_request_transmit() (uhf_radio_task.c)
+void uhf_apply_transmit_request(void);
 
 // False while the ground has disabled transmit. uhf_step() then keeps the task in LISTEN, and every transmit is
 // refused (uhf_radio_task.c)
@@ -222,12 +249,26 @@ void uhf_rearm_retry(uhf_ctx_t *ctx);
  */
 uhf_state_t uhf_retry(uhf_ctx_t *ctx, pusp_directive_t dir);
 
+// Whether a received SYN asks for a UHF + S-band pass (PUSP_NOTIF_SBAND_PASS)
+static inline bool uhf_rx_sband_pass(const uhf_rx_t *rx) {
+    return (rx->notifs & PUSP_NOTIF_SBAND_PASS) != 0;
+}
+
+// Whether a received SYN asks for a receive-only pass (PUSP_NOTIF_RX_ONLY_PASS)
+static inline bool uhf_rx_rx_only_pass(const uhf_rx_t *rx) {
+    return (rx->notifs & PUSP_NOTIF_RX_ONLY_PASS) != 0;
+}
+
 /**
  * Checks shared by every link state, which call it first. A SYN means the ground restarted the link: sends SYN_ACK
- * (re-arming the retry timer if already in SYN_RECV). No packet from the ground for UHF_LINK_TIMEOUT_MS drops the link
- * (logged).
+ * (re-arming the retry timer if already in SYN_RECV). A SYN with PUSP_NOTIF_RX_ONLY_PASS sends nothing and goes to
+ * ESTABLISH_RECV instead; a SYN without it while transmit is disabled (only possible in a receive-only pass) is ignored.
+ * A SYN of the same pass type stays in the same pass; one of the other type ends the pass and starts a new one of its
+ * type (CFDP drops its transaction). A receive-only pass is a UHF pass. No packet from the ground for
+ * UHF_LINK_TIMEOUT_MS drops the link (logged).
  *
- * \return SYN_RECV on a SYN, LISTEN on a timeout, else ctx->state: the handler carries on only if this is ctx->state
+ * \return SYN_RECV or ESTABLISH_RECV on a SYN, LISTEN on a timeout, else ctx->state: the handler carries on only if
+ * this is ctx->state
  */
 uhf_state_t uhf_link_check(uhf_ctx_t *ctx, const uhf_rx_t *rx);
 
@@ -313,7 +354,7 @@ typedef enum {
     AT86_O_QPSK_LEG = 0,              // Used for testing, 250 kb/s
     AT86_MR_O_QPSK_100CH_6_2_5KB = 1, // 6.25 KChip/s, 6.25 kb/s
     AT86_MR_O_QPSK_100CH_12_5KB = 2,  // 100 KChip/s, 12.5 kb/s
-    AT86_MR_FSK = 3                   // 2-GFSK, BT = 0.5, h = 0.5, 50 ksymbol/s (50 kb/s uncoded), RSC FEC
+    AT86_MR_FSK = 3                   // 2-GFSK, BT = 0.5, h = 0.5, 50 ksymbol/s (50 kb/s), uncoded RAW mode
 } at86_config_t;
 
 QueueHandle_t init_uhf_radio(void);

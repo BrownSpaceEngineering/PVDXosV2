@@ -83,21 +83,21 @@ typedef enum {
 typedef enum {
     // General operations (can be overloaded by any task)
     OPERATION_POWER_OFF = 0,
-    OPERATION_ENABLE_DISABLE_DEVICE, // p_data: uplink_cmd_t* uplink_cmd
+    OPERATION_ENABLE_DISABLE_DEVICE, // p_data: NULL
 
     // Watchdog operations
     OPERATION_CHECKIN, // p_data: TaskHandle_t *handle
 
     // Task-Manager operations
-    OPERATION_INIT_SUBTASKS,    // p_data: NULL
-    OPERATION_ENABLE_SUBTASK,   // p_data: TaskHandle_t *handle
-    OPERATION_DISABLE_SUBTASK,  // p_data: TaskHandle_t *handle
-    OPERATION_REBOOT,           // p_data: uplink_cmd_t* uplink_cmd
-    OPERATION_TRANSMIT_ON_OFF,  // p_data: uplink_cmd_t* uplink_cmd
-    OPERATION_SET_POWER_MODE,   // p_data: uplink_cmd_t* uplink_cmd
+    OPERATION_INIT_SUBTASKS,   // p_data: NULL
+    OPERATION_ENABLE_SUBTASK,  // p_data: TaskHandle_t *handle
+    OPERATION_DISABLE_SUBTASK, // p_data: TaskHandle_t *handle
+    OPERATION_REBOOT,          // p_data: NULL
+    OPERATION_TRANSMIT_ON_OFF, // p_data: NULL
+    OPERATION_SET_POWER_MODE,  // p_data: NULL
 
     // Display operations
-    OPERATION_DISPLAY_IMAGE, // p_data: uplink_cmd_t* uplink_cmd
+    OPERATION_DISPLAY_IMAGE, // p_data: const uint8_t *display_data
     OPERATION_CLEAR_IMAGE,   // p_data: NULL
 
     // ADCS operations
@@ -107,13 +107,15 @@ typedef enum {
     OPERATION_ADCS_SET_UTC,       // data: uint32_t unix_time
 
     // Camera Operations
-    OPERATION_TAKE_PHOTO, // uplink_cmd_t* uplink_cmd
+    OPERATION_TAKE_PHOTO, // unused: TAKE_PHOTO sets the student capture override (see uplink_commands.c)
 
     // ADCS Operations
-    OPERATION_SET_KEPLER_COEFF, // p_data: uplink_cmd_t* uplink_cmd
-    OPERATION_SET_UNIX_TIME,    // p_data: uint32_t timestamp
-    OPERATION_SET_ADCS_OP_MODE, // p_data: uplink_cmd_t* uplink_cmd
-    OPERATION_ADCS_UPDATE_PARAMS,
+    OPERATION_SET_KEPLER_COEFF,   // unused: ADCS propagates a TLE with SGP4, so uplink_commands.c drops SET_KEPLER_COEFF
+    OPERATION_SET_UNIX_TIME,      // unused: the UHF task and SET_UNIX_TIME send OPERATION_ADCS_SET_UTC
+    OPERATION_SET_ADCS_OP_MODE,   // unused: SET_ADCS_OP_MODE sends OPERATION_ADCS_DO_POINT / OPERATION_ADCS_DETUMBLE_ONLY
+    OPERATION_ADCS_UPDATE_PARAMS, // No data: the uplinked TLE waits in the ADCS task (see adcs_uplink_tle())
+    OPERATION_ADCS_SET_CONFIG,    // CMD_DATA_ADCS_UPLINK: uplink_adcs_config_t's wire bytes, decoded by the ADCS task
+    OPERATION_ADCS_OVERRIDE,      // CMD_DATA_ADCS_UPLINK: uplink_adcs_override_t's wire bytes, decoded by the ADCS task
 
     // CFDP Operations
     OPERATION_CFDP_PUT, // data: cfdp_put_t cfdp_put. Cancels and timeouts are task notifications (see cfdp_task.h)
@@ -132,6 +134,11 @@ typedef enum {
 
     // Perovskite operations (append to preserve existing operation values)
     OPERATION_PEROVSKITE_SWEEP, // p_data: NULL
+
+    // Display operations (append to preserve existing operation values)
+    OPERATION_DISPLAY_STORED_IMAGE, // p_data: NULL; the image saved in MRAM, or IMAGE_BUFFER_PVDX if there is none
+    // Reflash operations (append to preserve existing operation values)
+    OPERATION_REFLASH_CHECK, // No command data; check and repair bootloader slots
 } operation_t;
 
 // An enum to represent the different log levels that functions can use
@@ -214,13 +221,6 @@ typedef struct {
 typedef struct adcs_tle adcs_tle_t;
 typedef struct input_update_data input_update_data_t;
 
-typedef struct cfdp_buff_header cfdp_buff_header_t;
-
-typedef struct {
-    size_t buff_offset;
-    cfdp_buff_header_t *header;
-} uplink_cmd_t;
-
 // Files a CFDP put can send. Each is read straight out of its MRAM region while it's sent, since it may not fit in RAM
 typedef enum {
     CFDP_FILE_IMAGE = 0,  // The JPEG capture_mram() last saved to MRAM_REGION_CAMERA
@@ -236,7 +236,6 @@ typedef struct {
 } cfdp_put_t;
 
 typedef union command_data {
-    uplink_cmd_t uplink_cmd; // Can't be a pointer: Data has to live in the command queue -> must be in the command_t struct
     const adcs_tle_t *adcs_tle;
     uint32_t unix_time;
     const uint8_t *display_data;
@@ -245,6 +244,7 @@ typedef union command_data {
     cfdp_put_t cfdp_put;
     input_update_data_t *state_input_update_data;
     uint32_t timestamp;
+    uint8_t adcs_uplink[8]; // An uplinked ADCS command's data, copied (see uplink_commands.c)
 } command_data_t;
 
 typedef enum {
@@ -255,9 +255,9 @@ typedef enum {
     CMD_DATA_TASK_HANDLE,
     CMD_DATA_PVDX_TASK,
     CMD_CFDP_PUT,
-    CMD_DATA_UPLINK,
     CMD_STATE_INPUT_UPDATE,
-    CMD_DATA_TIMESTAMP
+    CMD_DATA_TIMESTAMP,
+    CMD_DATA_ADCS_UPLINK,
 } command_data_type_t;
 
 // A struct to represent a command that OS tasks can execute
