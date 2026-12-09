@@ -13,6 +13,8 @@
  *   MTQ,t_ms,step,duty_x,duty_y,duty_z                           at each step change (step is OFF, POS or NEG)
  *   MTQNEXT,t_ms,step,seconds                                    each second for the last few before POS or NEG
  * The sequence, repeated forever on POLARITY_AXIS: OFF 10 s, POS (+POLARITY_DUTY) 5 s, OFF 10 s, NEG 5 s.
+ * As in flight, the coils are held off in STATE_LOW_POWER_IDLE: the step column reads LOWPOWER and the duties 0 until
+ * it ends (the sequence keeps its timing meanwhile, and its current step is applied again when it does).
  *
  * Gyro bias/noise mode (POLARITY_GYRO_BIAS): the coils stay off and only GYR lines are printed, every
  * POLARITY_GYRO_SAMPLE_MS (10 Hz) for POLARITY_GYRO_DURATION_S, then a "# done" line.
@@ -21,7 +23,9 @@
  * readings put through adcs-c's mag_sensor_to_body() / gyro_sensor_to_body() with the as-built maps (sensor_frames.h).
  * Unreadable values print as "nan". Lines starting with '#' are comments (the configuration and column headers).
  *
- * Capture with `tools/rtt.sh start`, then keep only the data, e.g.  grep -E '^(#|MAG|GYR|MTQ)' /tmp/pvdxos-rtt.log
+ * Capture with `tools/rtt.sh start` (or scripts/rtt_logs.py), then keep only the data. info() and warning() put their
+ * color reset after the newline, so strip escape codes first or the line after each warning is lost:
+ *   sed 's/\x1b\[[0-9;]*m//g' /tmp/pvdxos-rtt.log | grep -E '^(#|MAG|GYR|MTQ)' > run.csv
  *
  * Created: December 9, 2026
  * Authors: Zach Mahan
@@ -49,6 +53,8 @@
     #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
     #include "logging.h"
     #include "os_delay.h"
+    #include "state_machine.h"
+    #include "states.h"
     #include "task_list.h"
     #include "tasks/adcs/adcs_task.h"
     #include "tasks/cfdp/uplink_commands.h"
@@ -93,6 +99,8 @@ _Static_assert(POLARITY_AVG_MS % POLARITY_SAMPLE_MS == 0, "POLARITY_SAMPLE_MS mu
 _Static_assert((POLARITY_OFF_S * 1000u) % POLARITY_AVG_MS == 0 && (POLARITY_ON_S * 1000u) % POLARITY_AVG_MS == 0,
                "each step must be a whole number of averaging windows");
 _Static_assert(POLARITY_WARN_S < POLARITY_OFF_S, "the countdown must fit in the OFF step");
+// At build time, not run time: a fatal() here would reboot into the same image and fail again, forever
+_Static_assert(POLARITY_DUTY > 0.0f && POLARITY_DUTY <= 1.0f, "POLARITY_DUTY must be in (0, 1]");
 _Static_assert(1000u % POLARITY_GYRO_SAMPLE_MS == 0, "POLARITY_GYRO_SAMPLE_MS must divide 1 s");
 
 /* ---------- CSV LINES ---------- */
@@ -321,16 +329,21 @@ static const coil_step_t COIL_STEPS[] = {
 };
         #define NUM_COIL_STEPS (sizeof(COIL_STEPS) / sizeof(COIL_STEPS[0]))
 
-static void apply_step(const coil_step_t *const step) {
-    float duty[MTQ_AXIS_COUNT] = {0.0f, 0.0f, 0.0f};
-    duty[POLARITY_AXIS] = (float)step->sign * POLARITY_DUTY;
-    mtq_set_all(duty[MTQ_X], duty[MTQ_Y], duty[MTQ_Z]);
+// In low power idle the coils are held off, as the flight loop does
+static void apply_step(const coil_step_t *const step, const bool low_power) {
+    if (low_power) {
+        mtq_stop_all();
+    } else {
+        float duty[MTQ_AXIS_COUNT] = {0.0f, 0.0f, 0.0f};
+        duty[POLARITY_AXIS] = (float)step->sign * POLARITY_DUTY;
+        mtq_set_all(duty[MTQ_X], duty[MTQ_Y], duty[MTQ_Z]);
+    }
 
     // What the driver took, so a clamp or a quiet period (the radio's mtq_quiet_begin()) shows up
     line_t line;
     line_begin(&line, "MTQ", now_ms());
     line_char(&line, ',');
-    line_str(&line, step->name);
+    line_str(&line, low_power ? "LOWPOWER" : step->name);
     line_fixed(&line, mtq_get_duty(MTQ_X), 3);
     line_fixed(&line, mtq_get_duty(MTQ_Y), 3);
     line_fixed(&line, mtq_get_duty(MTQ_Z), 3);
@@ -365,11 +378,20 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
 
     size_t step_index = 0;
     uint32_t step_samples = 0;
-    apply_step(&COIL_STEPS[step_index]);
+    bool low_power = state_machine_get_current_state() == STATE_LOW_POWER_IDLE;
+    apply_step(&COIL_STEPS[step_index], low_power);
     TickType_t next_wake = xTaskGetTickCount();
 
     while (true) {
         service(current_task, cmd_checkin);
+
+        const bool now_low_power = state_machine_get_current_state() == STATE_LOW_POWER_IDLE;
+        if (now_low_power != low_power) {
+            low_power = now_low_power;
+            warning("adcs: polarity test %s low power idle, coils %s\n", low_power ? "entered" : "left",
+                    low_power ? "held off" : "back on the sequence");
+            apply_step(&COIL_STEPS[step_index], low_power);
+        }
 
         float mag[NUM_COLUMNS];
         float gyro[NUM_COLUMNS];
@@ -390,7 +412,7 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
         // Count down to the next step if it turns a coil on
         const size_t next_index = (step_index + 1) % NUM_COIL_STEPS;
         const uint32_t remaining = COIL_STEPS[step_index].seconds * POLARITY_SAMPLES_PER_S - step_samples;
-        if (COIL_STEPS[next_index].sign != 0 && remaining > 0 && remaining % POLARITY_SAMPLES_PER_S == 0 &&
+        if (!low_power && COIL_STEPS[next_index].sign != 0 && remaining > 0 && remaining % POLARITY_SAMPLES_PER_S == 0 &&
             remaining / POLARITY_SAMPLES_PER_S <= POLARITY_WARN_S) {
             line_begin(&line, "MTQNEXT", t_ms);
             line_char(&line, ',');
@@ -402,7 +424,7 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
         if (remaining == 0) {
             step_index = next_index;
             step_samples = 0;
-            apply_step(&COIL_STEPS[step_index]);
+            apply_step(&COIL_STEPS[step_index], low_power);
         }
 
         delay_until(&next_wake, POLARITY_SAMPLE_MS);
@@ -455,10 +477,6 @@ void adcs_polarity_test_run(pvdx_task_t *const current_task) {
 
     // The as-built maps (sensor_frames.h), which the test checks; body() never runs, so nothing else changes them
     sensor_maps_reset();
-
-    if (!(POLARITY_DUTY > 0.0f && POLARITY_DUTY <= 1.0f)) {
-        fatal("adcs: POLARITY_DUTY must be in (0, 1]\n");
-    }
 
     warning("adcs: ADCS_POLARITY_TEST build: no ADCS control, the coils are driven only by the polarity test\n");
     #if POLARITY_QUIET_OTHER_LOGS
