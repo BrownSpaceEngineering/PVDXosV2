@@ -345,6 +345,9 @@ void pvdx_main(void) {
     gpio_set_pin_level(LED_ORANGE1, false);
     gpio_set_pin_level(LED_ORANGE2, false);
     gpio_set_pin_level(LED_RED, false);
+    // Hold the OLED in reset so a warm reboot blanks it; Atmel Start drives DISPLAY_RST high.
+    // OPERATION_DISPLAY_INIT (init_display_hardware) pulses RST to bring it back.
+    RST_LOW();
     PVDX_init();
     // info_impl(RTT_CTRL_RESET RTT_CTRL_CLEAR); // Reset the terminal
     info("--- Atmel & Hardware Initialization Complete ---\n");
