@@ -15,7 +15,7 @@
 #define UPLINK_PREAMBLE_SIZE 16
 #define UPLINK_CMD_HEADER_SIZE 6
 #define UPLINK_CALLSIGN_LENGTH 6
-#define UPLINK_CALLSIGN "PVDXGS" // TODO: replace with actual callsign.
+#define UPLINK_CALLSIGN "AC1VL " // Station callsign, space padded
 
 #define UPLINK_MAX_CMDS 16
 #define UPLINK_DISPLAY_BITMAP_SIZE 8192 // 256 x 64 pixels, 4 bits (16 levels) each

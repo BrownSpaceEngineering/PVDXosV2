@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#define LINK_CALLSIGN "CALLSIGN"
+#define LINK_CALLSIGN "AC1VL " // Station callsign, space padded
 #define LINK_VERSION 1
 #define LINK_SSID_AT86 1
 #define LINK_SSID_HACKRF 2

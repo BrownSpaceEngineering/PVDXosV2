@@ -65,7 +65,7 @@ static bool heard_ground;
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
 // Ground station callsign, checked against the SPP secondary header of every uplinked packet that has one
-static const uint8_t ground_callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE] = {'b', 's', 'e', 'g', 'n', 'd'};
+static const uint8_t ground_callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE] = {'A', 'C', '1', 'V', 'L', ' '}; // AC1VL
 
 /**
  * Sets up IRQs for the At86

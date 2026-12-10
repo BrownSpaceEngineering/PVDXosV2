@@ -108,7 +108,7 @@ bool spp_wrap(const radio_queue_item_t *it, uint8_t *buf, size_t buf_size, size_
     spp_secondary_packet_header_t secondary_header = {
         .timestamp = unix_time,
         .boot_timestamp = boot_time,
-        .callsign = {'B', 'S', 'E', 'B', 'S', 'E'}, // TODO(temp): real callsign
+        .callsign = {'A', 'C', '1', 'V', 'L', ' '}, // Station callsign AC1VL, space padded
     };
 
     return spp_packet_serialize(&primary_header, &secondary_header, it->data, it->len, buf, buf_size, packet_len);
