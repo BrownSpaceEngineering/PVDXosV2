@@ -269,10 +269,9 @@ void radio_sband_service(const radio_link_view_t *view) {
     const bool wanted = view->link_up && view->sband;
     if (sband_state != SBAND_OFF && (!wanted || sband_pass != view->pass)) {
         info("radio routing: S-band pass %lu over, powering S-band off\n", (unsigned long)sband_pass);
-        // Let what's buffered go out first, unless the task manager is waiting for CFDP to park
-        if (sband_state == SBAND_ON && !cfdp_stop_requested() && stxg2_stream_end() != SUCCESS) {
-            warning("radio routing: S-band stream end failed, powering off anyway\n");
-        }
+        // Straight off, without stxg2_stream_end(): its waits (up to ~6 s with a radio that stops answering) don't
+        // check for a park request, and would hold up CFDP past CFDP_PARK_TIMEOUT_MS. What's still in the radio's SPI
+        // buffer (at most 4 KB) is lost, but the pass is over and the ground can't answer it anyway
         sband_power_off();
     }
     if (!wanted || sband_state == SBAND_ON) {
