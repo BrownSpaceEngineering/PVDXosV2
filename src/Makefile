@@ -61,6 +61,13 @@ ifneq ($(filter-out 0,$(NO_MRAM)),)
     BUILD_TAGS += no_mram
 endif
 
+# `make dev FLAT_SAT=1` (also `test` and `release`, and from the top-level Makefile) builds for the flat sat, whose
+# hardware differs from the flight boards (e.g. the PVD DAC divider resistors in drivers/pmb/pvd_dac.h).
+ifeq ($(FLAT_SAT),1)
+    CFLAGS += -DFLAT_SAT
+    BUILD_TAGS += flat_sat
+endif
+
 # Map src/foo/bar.c -> build/foo/bar.o so artifacts don't clutter src
 export OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
@@ -232,6 +239,7 @@ dev:
 	&& echo " --- Finished Building PVDXos --- " \
 	&& echo " ---  THIS IS THE DEV BUILD! --- " \
 	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
+	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 release: clean #Might as well clean before compiling the release build
@@ -241,7 +249,8 @@ release: clean #Might as well clean before compiling the release build
 	@cp -f ../ASF/gcc/PVDXos.bin ./ \
 	&& cp -f ../ASF/gcc/PVDXos.elf ./ \
 	&& echo " ---  Finished Building PVDXos  --- " \
-	&& echo " --- THIS IS THE RELEASE BUILD! --- "
+	&& echo " --- THIS IS THE RELEASE BUILD! --- " \
+	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",)
 
 # The selected tests are part of the build type, so changing TESTS forces a rebuild
 test:
@@ -253,6 +262,7 @@ test:
 	&& echo " ---   Finished Building PVDXos   --- " \
 	&& echo " --- THIS IS THE UNIT TEST BUILD! --- " \
 	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
+	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 # Clean target
