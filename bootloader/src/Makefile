@@ -20,7 +20,8 @@ STAGE2_OBJS := \
 
 # `make NO_MRAM=1` (also works from the top-level Makefile) builds a stage 2 that never touches MRAM: it doesn't check
 # or repair flash, leaves any flash_to_mram request pending, and jumps straight to PVDXos. Not for flight builds.
-ifneq ($(NO_MRAM),)
+# NO_MRAM=0 (or empty) leaves MRAM in.
+ifneq ($(filter-out 0,$(NO_MRAM)),)
 CFLAGS += -DNO_MRAM
 else
 STAGE2_OBJS += ../src/mram_driver.o

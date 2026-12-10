@@ -29,6 +29,11 @@ endif
 
 all: dev
 
+# Refuse a NO_MRAM release up front, before the bootloader is built without MRAM (src/Makefile refuses it too)
+ifneq ($(and $(filter-out 0,$(NO_MRAM)),$(filter release,$(MAKECMDGOALS))),)
+    $(error NO_MRAM can't be used for a release build)
+endif
+
 # can't be called bootloader bc that's the folder name
 bootloader_target:
 	make -C bootloader/src

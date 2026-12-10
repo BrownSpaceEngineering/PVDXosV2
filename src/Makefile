@@ -50,8 +50,9 @@ endif
 
 # `make dev NO_MRAM=1` (or `make test NO_MRAM=1`; from the top-level Makefile it also builds a bootloader that never
 # touches MRAM) compiles out every MRAM operation: the MRAM driver and mram_map.c aren't built, and each user of
-# mram_map.h skips its reads and writes under #ifdef NO_MRAM, so nothing persists across reboots.
-ifneq ($(NO_MRAM),)
+# mram_map.h skips its reads and writes under #ifdef NO_MRAM, so nothing persists across reboots. NO_MRAM=0 (or empty)
+# leaves MRAM in.
+ifneq ($(filter-out 0,$(NO_MRAM)),)
     ifneq ($(filter release,$(MAKECMDGOALS)),)
         $(error NO_MRAM can't be used for a release build)
     endif
@@ -146,6 +147,10 @@ ifneq ($(UNKNOWN_TESTS),)
     $(error Unknown test(s) in TESTS: $(UNKNOWN_TESTS). Available tests: $(TEST_NAMES))
 endif
 TEST_DEFINES := $(addprefix -DTEST_,$(SELECTED_TESTS))
+# The MRAM test lives in the MRAM driver, which NO_MRAM leaves out
+ifneq ($(and $(filter MRAM,$(SELECTED_TESTS)),$(filter no_mram,$(BUILD_TAGS))),)
+    $(error TESTS=mram can't be built with NO_MRAM)
+endif
 
 # Build-specific flags
 CFLAGS_DEV := -DDEVBUILD
@@ -246,7 +251,9 @@ test:
 	@cp -f ../ASF/gcc/PVDXos.elf ./ \
 	&& cp -f ../ASF/gcc/PVDXos.bin ./ \
 	&& echo " ---   Finished Building PVDXos   --- " \
-	&& echo " --- THIS IS THE UNIT TEST BUILD! --- "
+	&& echo " --- THIS IS THE UNIT TEST BUILD! --- " \
+	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
+	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 # Clean target
 clean:
