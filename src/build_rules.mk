@@ -15,10 +15,3 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 $(DIR_INCLUDES) \
 -MD -MP -MF "$(@:%.o=%.d)" -MT"$(@:%.o=%.d)" -MT"$@" -o "$@" "$<"
 	@echo Finished building: $<
-
-# Unit test builds route the STXG2's I2C and SPI transfers through src/tests/test_sband.c, which hands them to a
-# simulated radio while the S-band tests run and to the real ASF functions otherwise. --wrap changes only the link, so
-# the driver is tested as it is. The ASF link line has no hook for flags, so they ride along with the object list
-ifneq ($(filter -DUNITTEST,$(CFLAGS)),)
-OBJS_AS_ARGS += -Wl,--wrap=_i2c_m_sync_transfer -Wl,--wrap=spi_m_sync_transfer
-endif

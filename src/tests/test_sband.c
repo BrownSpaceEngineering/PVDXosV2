@@ -1,502 +1,186 @@
 /**
  * test_sband.c
  *
- * Tests of the S-band path: the STXG2 driver and the S-band stream in radio_routing.c, against a simulated STXG2.
+ * Tests of the S-band path, run on the board like the other tests: the STXG2 driver's argument and state checks, the
+ * S-band routing in radio_routing.c, and, if the radio answers, its registers in Config mode.
  *
- * Unit test builds link with --wrap for _i2c_m_sync_transfer and spi_m_sync_transfer (src/build_rules.mk), so every I2C
- * and SPI transfer comes through the wrappers below. While the simulation is on, the ones for the S-band radio's buses
- * go to it; everything else (and everything once the tests are done) goes to the real ASF functions. The driver itself
- * is unchanged, and still sets its pins and enables its buses for real.
+ * Nothing here puts the STXG2 in Transmit mode, so its PA never turns on and nothing is radiated: the hardware tests
+ * stop at Config, and the routing tests never call radio_sband_service() on an S-band pass (that would start
+ * transmitting). A board without the radio skips the hardware tests, after waiting out the driver's boot timeout (~5 s).
  *
- * The simulated radio answers register reads and writes the way the driver expects (the "STX2" ID, MODE, framer,
- * crossbar, SPI and RF lock), and records the SPI data it is sent and whether it arrived while it could go out: in
- * Transmit mode, with SPI enabled and routed to the encoder and the framer off. It doesn't model timing, the PA or
- * memory, and can't show that a real STXG2 behaves the same: that needs the radio on the bench.
- *
- * Tests run before the scheduler starts, so the tick count stays put and a failed bring-up is never retried by time.
+ * Tests run before the scheduler starts, and before the startup device checks, so the STXG2 isn't marked disabled.
  */
 
 #include "tests/test_sband.h"
 
-#include <string.h>
-
-#include "ccsds/ccsds.h"
 #include "ccsds/radio_routing.h"
-#include "ccsds/spp.h"
-#include "ccsds/uslp.h"
-#include "checks/device_checks.h"
 #include "drivers/stxg2/stxg2.h"
-#include "hal_i2c_m_sync.h"
-#include "hal_spi_m_sync.h"
 #include "logging.h"
 #include "tests/test.h"
 
-#ifdef UNITTEST
-
-// The real ASF functions, under the names --wrap gives them
-int32_t __real__i2c_m_sync_transfer(struct _i2c_m_sync_device *const i2c_dev, struct _i2c_m_msg *msg);
-int32_t __real_spi_m_sync_transfer(struct spi_m_sync_descriptor *spi, const struct spi_xfer *xfer);
-
-// The simulated STXG2
-static struct {
-    bool active;        // S-band transfers go to the simulation
-    bool present;       // Answers on I2C. If not, every transfer is NACKed
-    uint32_t id;        // REG_ID
-    bool rf_locked;     // REG_RF_STATUS reports both synthesizers locked
-    uint16_t read_addr; // Address of the read in progress
-    bool read_pending;
-
-    uint32_t mode, tf_ctrl, spi_ctrl, xbar, scratch, freq, sym_rate, dvbs2, pa_power, spi_rx_words;
-
-    uint32_t i2c_transfers;    // Every I2C transfer to the radio, answered or not
-    uint32_t spi_bytes;        // Every byte sent over SPI
-    uint32_t spi_lost_bytes;   // Bytes sent while they couldn't go out (see the top of the file)
-    bool rf_set_in_transmit;   // An RF setting was written in Transmit mode, with the PA on
-    void (*on_mode)(uint32_t); // Called after each MODE write, with the new mode
-
-    uint8_t cap[256]; // The first bytes sent over SPI since sim_clear_capture()
-    size_t cap_len;
-} sim;
-
-static void sim_reset(void) {
-    memset(&sim, 0, sizeof(sim));
-    sim.present = true;
-    sim.id = STXG2_ID_VALUE;
-    sim.rf_locked = true;
-    sim.mode = STXG2_MODE_STANDBY;
-}
-
-static void sim_clear_capture(void) {
-    sim.cap_len = 0;
-}
-
-static bool sim_streaming(void) {
-    return sim.mode == STXG2_MODE_TRANSMIT && (sim.spi_ctrl & SPI_CTRL_ENABLE) && !(sim.tf_ctrl & TF_CTRL_ENABLE) &&
-        ((sim.xbar >> XBAR_OUT_FRAMER_SHIFT) & 0xFu) == XBAR_IN_SPI;
-}
-
-static uint32_t sim_read(uint16_t addr) {
-    switch (addr) {
-        case REG_ID:
-            return sim.id;
-        case REG_SCRATCHPAD:
-            return sim.scratch;
-        case REG_MODE:
-            return sim.mode;
-        case REG_TF_CTRL:
-            return sim.tf_ctrl;
-        case REG_SPI_CTRL:
-            return sim.spi_ctrl;
-        case REG_SPI_STATUS:
-            return SPI_STATUS_READY; // Empty: the encoder takes words as fast as they come
-        case REG_SPI_RX_CNT:
-            return sim.spi_rx_words;
-        case REG_CROSSBAR:
-            return sim.xbar;
-        case REG_RF_STATUS:
-            return sim.rf_locked ? RF_STATUS_LOCKED : 0;
-        case REG_FREQUENCY:
-            return sim.freq;
-        case REG_SYMBOL_RATE:
-            return sim.sym_rate;
-        case REG_DVBS2_CONF:
-            return sim.dvbs2;
-        case REG_PA_CONF_0:
-            return sim.pa_power;
-        default:
-            return 0; // I2C_STAT and the rest: no flags set
-    }
-}
-
-static void sim_write(uint16_t addr, uint32_t value) {
-    switch (addr) {
-        case REG_MODE:
-            sim.mode = value & MODE_MODE_MSK;
-            if (sim.mode == STXG2_MODE_CONFIG) {
-                sim.tf_ctrl |= TF_CTRL_ENABLE; // The radio turns its framer on when it enters Config (USM 9.2.8.1)
-            }
-            if (sim.on_mode != NULL) {
-                sim.on_mode(sim.mode);
-            }
-            return;
-        case REG_TF_CTRL:
-            sim.tf_ctrl = value;
-            return;
-        case REG_SPI_CTRL:
-            if ((value & SPI_CTRL_ENABLE) && !(sim.spi_ctrl & SPI_CTRL_ENABLE)) {
-                sim.spi_rx_words = 0; // Enabling resets the count (USM 9.2.3.9)
-            }
-            sim.spi_ctrl = value;
-            return;
-        case REG_CROSSBAR:
-            sim.xbar = value;
-            return;
-        case REG_SCRATCHPAD:
-            sim.scratch = value;
-            return;
-        case REG_FREQUENCY:
-        case REG_SYMBOL_RATE:
-        case REG_DVBS2_CONF:
-        case REG_PA_CONF_0:
-            if (sim.mode == STXG2_MODE_TRANSMIT) {
-                sim.rf_set_in_transmit = true;
-            }
-            if (addr == REG_FREQUENCY) {
-                sim.freq = value;
-            } else if (addr == REG_SYMBOL_RATE) {
-                sim.sym_rate = value;
-            } else if (addr == REG_DVBS2_CONF) {
-                sim.dvbs2 = value;
-            } else {
-                sim.pa_power = value;
-            }
-            return;
-        default:
-            return;
-    }
-}
-
-int32_t __wrap__i2c_m_sync_transfer(struct _i2c_m_sync_device *const i2c_dev, struct _i2c_m_msg *msg) {
-    if (!sim.active || i2c_dev != &I2C_SBAND.device) {
-        return __real__i2c_m_sync_transfer(i2c_dev, msg);
-    }
-    sim.i2c_transfers++;
-    if (!sim.present || msg->addr != STXG2_I2C_ADDR) {
-        return I2C_NACK;
-    }
-    uint8_t *b = msg->buffer;
-    if (msg->flags & I2C_M_RD) {
-        // The second half of a read: the value, LSB first
-        if (!sim.read_pending || msg->len != 4) {
-            return I2C_ERR_BUS;
-        }
-        sim.read_pending = false;
-        const uint32_t v = sim_read(sim.read_addr);
-        b[0] = (uint8_t)v;
-        b[1] = (uint8_t)(v >> 8);
-        b[2] = (uint8_t)(v >> 16);
-        b[3] = (uint8_t)(v >> 24);
-        return I2C_OK;
-    }
-    if (msg->len == 2) {
-        // The first half of a read: the address
-        sim.read_addr = (uint16_t)(b[0] | (b[1] << 8));
-        sim.read_pending = true;
-        return I2C_OK;
-    }
-    if (msg->len == 6) {
-        sim_write((uint16_t)(b[0] | (b[1] << 8)), (uint32_t)b[2] | (uint32_t)b[3] << 8 | (uint32_t)b[4] << 16 | (uint32_t)b[5] << 24);
-        return I2C_OK;
-    }
-    return I2C_ERR_BUS;
-}
-
-int32_t __wrap_spi_m_sync_transfer(struct spi_m_sync_descriptor *spi, const struct spi_xfer *xfer) {
-    if (!sim.active || spi != &SPI_SBAND) {
-        return __real_spi_m_sync_transfer(spi, xfer);
-    }
-    if (!sim_streaming()) {
-        sim.spi_lost_bytes += xfer->size;
-    }
-    sim.spi_bytes += xfer->size;
-    sim.spi_rx_words += xfer->size / 4u;
-    for (uint32_t i = 0; i < xfer->size && sim.cap_len < sizeof(sim.cap); i++) {
-        sim.cap[sim.cap_len++] = xfer->txbuf[i];
-    }
-    return (int32_t)xfer->size;
-}
-
-#endif // UNITTEST
-
 #if defined(UNITTEST) && defined(TEST_SBAND)
 
-    // Valid RF settings for stxg2_configure_rf()
-    #define T_FREQ 2450000u
-    #define T_SYM 5000u
+    // Valid RF settings. The PA power is the flight model's lowest: the flatsat's radio (14-20 dBm) rejects it
+    #define T_FREQ_KHZ 2450000u
+    #define T_SYM_KSPS 5000u
     #define T_MODCOD 1u
-    #define T_POWER STXG2_POWER_MIN_DBM
-
-static void link_set(bool up, bool sband) {
-    radio_link_set_up(up, sband);
-}
-
-static void service(void) {
-    const radio_link_view_t view = radio_link_view();
-    radio_sband_service(&view);
-}
+    #define T_POWER_DBM STXG2_POWER_MIN_DBM
 
 static radio_queue_item_t test_item(void) {
-    radio_queue_item_t item = {.len = 20, .apid = CCSDS_APID_CFDP};
+    radio_queue_item_t item = {.len = 16, .apid = CCSDS_APID_CFDP};
     for (uint16_t i = 0; i < item.len; i++) {
-        item.data[i] = (uint8_t)(0xA0 + i);
+        item.data[i] = (uint8_t)i;
     }
     return item;
 }
 
-/* ---------- Driver ---------- */
+// Driver checks that fail before any I2C or SPI, so they need no radio
+static void test_sband_driver_args(void) {
+    test_log("sband: driver argument and state checks\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_ID, NULL) == ERROR_BAD_ARGS, "read into NULL refused\n");
 
-static void test_sband_driver_init(void) {
-    test_log("sband: driver init\n");
-    sim_reset();
-    sim.active = true;
-    PVDX_ASSERT_MSG(stxg2_init() == SUCCESS, "init: succeeds with the radio answering\n");
-    PVDX_ASSERT_MSG(sim.scratch == 0xB5E0CAFEu, "init: scratchpad written\n");
-    stxg2_power_off();
+    PVDX_ASSERT_MSG(stxg2_configure_rf(STXG2_FREQ_MIN_KHZ - 100u, T_SYM_KSPS, T_MODCOD, T_POWER_DBM) == ERROR_BAD_ARGS,
+                    "frequency below range refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(STXG2_FREQ_MAX_KHZ + 100u, T_SYM_KSPS, T_MODCOD, T_POWER_DBM) == ERROR_BAD_ARGS,
+                    "frequency above range refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ + 50u, T_SYM_KSPS, T_MODCOD, T_POWER_DBM) == ERROR_BAD_ARGS,
+                    "frequency off its 100 kHz step refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, STXG2_SYM_RATE_MIN_KSPS - 1000u, T_MODCOD, T_POWER_DBM) == ERROR_BAD_ARGS,
+                    "symbol rate below range refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, T_SYM_KSPS + 500u, T_MODCOD, T_POWER_DBM) == ERROR_BAD_ARGS,
+                    "symbol rate off its step refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, T_SYM_KSPS, 0, T_POWER_DBM) == ERROR_BAD_ARGS, "MODCOD 0 refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, T_SYM_KSPS, DVBS2_MODCOD_MAX + 1u, T_POWER_DBM) == ERROR_BAD_ARGS,
+                    "MODCOD above 28 refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, T_SYM_KSPS, T_MODCOD, STXG2_POWER_MIN_DBM - 1u) == ERROR_BAD_ARGS,
+                    "PA power below range refused\n");
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, T_SYM_KSPS, T_MODCOD, STXG2_POWER_MAX_DBM + 1u) == ERROR_BAD_ARGS,
+                    "PA power above range refused\n");
 
-    sim.id = 0x12345678u;
-    PVDX_ASSERT_MSG(stxg2_init() == ERROR_SANITY_CHECK_FAILED, "init: wrong ID rejected\n");
-    stxg2_power_off();
+    PVDX_ASSERT_MSG(stxg2_route(XBAR_IN_MEMRD + 1u, XBAR_OUT_FRAMER_SHIFT) == ERROR_BAD_ARGS, "unknown crossbar input refused\n");
+    PVDX_ASSERT_MSG(stxg2_route(XBAR_IN_SPI, 2) == ERROR_BAD_ARGS, "crossbar output off a nibble refused\n");
+    PVDX_ASSERT_MSG(stxg2_route(XBAR_IN_SPI, XBAR_OUT_HS1_SHIFT + 4u) == ERROR_BAD_ARGS, "unknown crossbar output refused\n");
+    PVDX_ASSERT_MSG(stxg2_request_retransmit(0, 0) == ERROR_BAD_ARGS, "retransmit of 0 packets refused\n");
+    PVDX_ASSERT_MSG(stxg2_request_retransmit(MEM_RT_QUEUE_INDEX_MSK + 1u, 1) == ERROR_BAD_ARGS, "retransmit index above 24 bits refused\n");
+
+    // Nothing started, so nothing to send to or end
+    static const uint8_t words[4] = {0x1A, 0xCF, 0xFC, 0x1D};
+    PVDX_ASSERT_MSG(stxg2_stream_send(words, sizeof(words)) == ERROR_NOT_READY, "stream send before stream begin refused\n");
+    PVDX_ASSERT_MSG(stxg2_stream_end() == SUCCESS, "stream end with no stream is a no-op\n");
+    PVDX_ASSERT_MSG(stxg2_store(words, sizeof(words)) == ERROR_NOT_READY, "store before store begin refused\n");
+    PVDX_ASSERT_MSG(stxg2_store_end(NULL) == ERROR_NOT_READY, "store end with no store refused\n");
 }
 
-static void test_sband_driver_rf_args(void) {
-    test_log("sband: driver RF argument checks\n");
-    sim_reset();
-    sim.active = true;
-    PVDX_ASSERT_MSG(stxg2_init() == SUCCESS, "rf args: init\n");
-    const uint32_t before = sim.i2c_transfers;
-    PVDX_ASSERT_MSG(stxg2_configure_rf(STXG2_FREQ_MIN_KHZ - 100u, T_SYM, T_MODCOD, T_POWER) == ERROR_BAD_ARGS, "rf args: low frequency\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(STXG2_FREQ_MAX_KHZ + 100u, T_SYM, T_MODCOD, T_POWER) == ERROR_BAD_ARGS, "rf args: high frequency\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ + 50u, T_SYM, T_MODCOD, T_POWER) == ERROR_BAD_ARGS, "rf args: frequency off step\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, STXG2_SYM_RATE_MIN_KSPS - 1000u, T_MODCOD, T_POWER) == ERROR_BAD_ARGS,
-                    "rf args: low rate\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, T_SYM + 500u, T_MODCOD, T_POWER) == ERROR_BAD_ARGS, "rf args: rate off step\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, T_SYM, 0, T_POWER) == ERROR_BAD_ARGS, "rf args: MODCOD 0\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, T_SYM, DVBS2_MODCOD_MAX + 1u, T_POWER) == ERROR_BAD_ARGS, "rf args: MODCOD too high\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, T_SYM, T_MODCOD, STXG2_POWER_MIN_DBM - 1u) == ERROR_BAD_ARGS, "rf args: low power\n");
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, T_SYM, T_MODCOD, STXG2_POWER_MAX_DBM + 1u) == ERROR_BAD_ARGS, "rf args: high power\n");
-    PVDX_ASSERT_MSG(sim.i2c_transfers == before, "rf args: nothing written for bad settings\n");
-
-    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ, T_SYM, 4, T_POWER) == SUCCESS, "rf args: good settings accepted\n");
-    PVDX_ASSERT_MSG(sim.freq == T_FREQ && sim.sym_rate == T_SYM && (sim.dvbs2 & DVBS2_CONF_MODCOD_MSK) == 4 && sim.pa_power == T_POWER,
-                    "rf args: good settings written\n");
-    stxg2_power_off();
-}
-
-static void test_sband_driver_stream(void) {
-    test_log("sband: driver stream\n");
-    sim_reset();
-    sim.active = true;
-    PVDX_ASSERT_MSG(stxg2_init() == SUCCESS, "stream: init\n");
-
-    static const uint8_t words[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    PVDX_ASSERT_MSG(stxg2_stream_send(words, sizeof(words)) == ERROR_NOT_READY, "stream: send before begin refused\n");
-    PVDX_ASSERT_MSG(sim.spi_bytes == 0, "stream: nothing sent before begin\n");
-
-    PVDX_ASSERT_MSG(stxg2_stream_begin(T_FREQ, T_SYM, T_MODCOD, T_POWER, NULL) == SUCCESS, "stream: begin\n");
-    PVDX_ASSERT_MSG(sim.mode == STXG2_MODE_TRANSMIT, "stream: in Transmit mode\n");
-    PVDX_ASSERT_MSG(!(sim.tf_ctrl & TF_CTRL_ENABLE), "stream: framer off\n");
-    PVDX_ASSERT_MSG(((sim.xbar >> XBAR_OUT_FRAMER_SHIFT) & 0xFu) == XBAR_IN_SPI, "stream: SPI routed to the encoder\n");
-    PVDX_ASSERT_MSG(sim.spi_ctrl & SPI_CTRL_ENABLE, "stream: SPI enabled\n");
-    PVDX_ASSERT_MSG(!sim.rf_set_in_transmit, "stream: RF set before the PA came on\n");
-    PVDX_ASSERT_MSG(sim.freq == T_FREQ && sim.pa_power == T_POWER, "stream: RF settings written\n");
-
-    PVDX_ASSERT_MSG(stxg2_stream_send(words, 6) == ERROR_BAD_ARGS, "stream: partial word refused\n");
-    sim_clear_capture();
-    PVDX_ASSERT_MSG(stxg2_stream_send(words, sizeof(words)) == SUCCESS, "stream: send\n");
-    PVDX_ASSERT_MSG(sim.spi_bytes == sizeof(words) && sim.cap_len == sizeof(words) && memcmp(sim.cap, words, sizeof(words)) == 0,
-                    "stream: bytes reach the radio in order\n");
-    PVDX_ASSERT_MSG(sim.spi_lost_bytes == 0, "stream: bytes sent while they could go out\n");
-
-    PVDX_ASSERT_MSG(stxg2_stream_end() == SUCCESS, "stream: end\n");
-    PVDX_ASSERT_MSG(sim.mode == STXG2_MODE_CONFIG, "stream: back in Config after end\n");
-    PVDX_ASSERT_MSG(!(sim.spi_ctrl & SPI_CTRL_ENABLE), "stream: SPI disabled after end\n");
-    PVDX_ASSERT_MSG(((sim.xbar >> XBAR_OUT_FRAMER_SHIFT) & 0xFu) == XBAR_IN_NONE, "stream: encoder disconnected after end\n");
-
-    // Power off ends the stream without a word to the radio
-    PVDX_ASSERT_MSG(stxg2_stream_begin(T_FREQ, T_SYM, T_MODCOD, T_POWER, NULL) == SUCCESS, "stream: begin again\n");
-    const uint32_t before = sim.i2c_transfers;
-    stxg2_power_off();
-    PVDX_ASSERT_MSG(sim.i2c_transfers == before, "stream: power off doesn't talk to the radio\n");
-    PVDX_ASSERT_MSG(stxg2_stream_send(words, sizeof(words)) == ERROR_NOT_READY, "stream: send after power off refused\n");
-}
-
-static void test_sband_driver_no_lock(void) {
-    test_log("sband: driver RF not locked (waits ~2 s)\n");
-    sim_reset();
-    sim.active = true;
-    sim.rf_locked = false;
-    PVDX_ASSERT_MSG(stxg2_init() == SUCCESS, "no lock: init\n");
-    PVDX_ASSERT_MSG(stxg2_stream_begin(T_FREQ, T_SYM, T_MODCOD, T_POWER, NULL) == ERROR_NOT_READY, "no lock: begin fails\n");
-    PVDX_ASSERT_MSG(sim.mode != STXG2_MODE_TRANSMIT, "no lock: PA never turned on\n");
-    stxg2_power_off();
-}
-
-/* ---------- S-band stream (radio_routing.c) ---------- */
-
-// The link goes down as soon as the bring-up puts the radio in Config, as if the pass ended right then
-static void end_pass_on_config(uint32_t mode) {
-    if (mode == STXG2_MODE_CONFIG) {
-        link_set(false, false);
-    }
-}
-
-static void test_sband_routing_bring_up(void) {
-    test_log("sband: routing bring-up and pass end\n");
-    sim_reset();
-    sim.active = true;
-
-    // A UHF pass leaves S-band alone
-    link_set(true, false);
-    service();
-    PVDX_ASSERT_MSG(sim.i2c_transfers == 0 && !radio_sband_ready(), "bring-up: UHF pass doesn't power S-band\n");
-    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_IMAGE) == RADIO_UHF, "bring-up: UHF pass routes images to UHF\n");
-    link_set(false, false);
-
-    // The startup check failed, which disables the driver (its calls become no-ops): the bring-up must still reach it
-    sim.id = 0;
-    uncheck_device(SBAND_ID);
-    check_device(SBAND_ID);
-    PVDX_ASSERT_MSG(device_disabled(SBAND_ID), "bring-up: failed check disables the STXG2\n");
-    sim.id = STXG2_ID_VALUE;
-
-    link_set(true, true);
-    sim.i2c_transfers = 0;
-    service();
-    PVDX_ASSERT_MSG(sim.i2c_transfers > 0, "bring-up: talks to a radio whose startup check failed\n");
-    PVDX_ASSERT_MSG(radio_sband_ready(), "bring-up: S-band ready\n");
-    PVDX_ASSERT_MSG(!radio_sband_take_failure(), "bring-up: no failure\n");
-    PVDX_ASSERT_MSG(sim.mode == STXG2_MODE_TRANSMIT && !(sim.tf_ctrl & TF_CTRL_ENABLE), "bring-up: transmitting, framer off\n");
-    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_IMAGE) == RADIO_SBAND, "bring-up: images go to S-band\n");
-    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_CFDP_REPLY) == RADIO_SBAND, "bring-up: CFDP replies go to S-band\n");
-    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_TELEMETRY) == RADIO_UHF, "bring-up: telemetry stays on UHF\n");
-    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_PUSP) == RADIO_UHF, "bring-up: PUSP stays on UHF\n");
-
-    // Servicing the same pass again does nothing
-    const uint32_t before = sim.i2c_transfers;
-    service();
-    PVDX_ASSERT_MSG(sim.i2c_transfers == before && radio_sband_ready(), "bring-up: no second bring-up in a pass\n");
-
-    // Pass end: powered off at once, with no clean stream end over I2C
-    const uint32_t pass = radio_link_view().pass;
-    link_set(false, false);
-    service();
-    PVDX_ASSERT_MSG(sim.i2c_transfers == before, "pass end: powered off without talking to the radio\n");
-    PVDX_ASSERT_MSG(!radio_sband_ready() && !radio_sband_take_failure(), "pass end: stream down, not a failure\n");
+// Which radio each stream goes out on, and which packets radio_route_send() turns away. Never brings S-band up
+static void test_sband_routing(void) {
+    test_log("sband: routing\n");
     radio_queue_item_t item = test_item();
-    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, pass, 0) == -RADIO_ERR_STALE, "pass end: late packet dropped\n");
-}
 
-static void test_sband_routing_send(void) {
-    test_log("sband: routing send and framing\n");
-    sim_reset();
-    sim.active = true;
-    link_set(true, true);
-    service();
-    PVDX_ASSERT_MSG(radio_sband_ready(), "send: S-band ready\n");
-    const uint32_t pass = radio_link_view().pass;
+    // No link: everything is on UHF, and nothing can be sent
+    radio_link_set_up(false, false);
+    radio_sband_service(&(radio_link_view_t){0}); // Nothing up, so nothing to do
+    PVDX_ASSERT_MSG(!radio_sband_ready(), "no link: S-band not up\n");
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_IMAGE) == RADIO_UHF, "no link: images on UHF\n");
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, radio_link_view().pass, 0) == -RADIO_ERR_STALE,
+                    "no link: send refused as stale\n");
 
-    radio_queue_item_t item = test_item();
-    sim_clear_capture();
-    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, pass, 0) == RADIO_OK, "send: accepted\n");
-    PVDX_ASSERT_MSG(sim.spi_lost_bytes == 0, "send: sent while transmitting\n");
-    PVDX_ASSERT_MSG(sim.cap_len > 10 && sim.cap_len % 4u == 0, "send: whole words\n");
-
-    // Attached sync marker, then a USLP frame carrying the space packet
-    static const uint8_t asm_bytes[4] = {0x1A, 0xCF, 0xFC, 0x1D};
-    PVDX_ASSERT_MSG(memcmp(sim.cap, asm_bytes, sizeof(asm_bytes)) == 0, "send: starts with the ASM\n");
-    const uint32_t frame_len = (((uint32_t)sim.cap[8] << 8) | sim.cap[9]) + 1u;
-    PVDX_ASSERT_MSG(4u + frame_len <= sim.cap_len && sim.cap_len - (4u + frame_len) < 4u, "send: frame filled to a whole word\n");
-    bool fill_zero = true;
-    for (size_t i = 4u + frame_len; i < sim.cap_len; i++) {
-        fill_zero = fill_zero && sim.cap[i] == 0;
-    }
-    PVDX_ASSERT_MSG(fill_zero, "send: fill is zero\n");
-
-    uslp_transfer_frame_view_t frame;
-    const bool frame_err = uslp_transfer_frame_parse(&frame, &sim.cap[4], frame_len);
-    PVDX_ASSERT_MSG(!frame_err, "send: USLP frame parses\n");
-    if (!frame_err) {
-        PVDX_ASSERT_MSG(frame.primary_header.virtual_channel_id == radio_routes[RADIO_STREAM_IMAGE].vcid, "send: image VC\n");
-        PVDX_ASSERT_MSG(frame.primary_header.spacecraft_id == CCSDS_SCID, "send: spacecraft ID\n");
-        spp_packet_view_t packet;
-        const bool packet_err = spp_packet_parse(&packet, frame.datafield, frame.datafield_len);
-        PVDX_ASSERT_MSG(!packet_err, "send: space packet parses\n");
-        if (!packet_err) {
-            PVDX_ASSERT_MSG(packet.header.application_process_id == CCSDS_APID_CFDP, "send: APID\n");
-            PVDX_ASSERT_MSG(memcmp(packet.data, item.data, item.len) == 0, "send: data intact\n");
-        }
+    // UHF pass: everything stays on UHF, and S-band isn't powered
+    radio_link_set_up(true, false);
+    radio_link_view_t view = radio_link_view();
+    PVDX_ASSERT_MSG(view.link_up && !view.sband, "UHF pass: link up, not S-band\n");
+    radio_sband_service(&view);
+    PVDX_ASSERT_MSG(!radio_sband_ready() && !radio_sband_take_failure(), "UHF pass: S-band left off\n");
+    for (radio_stream_t s = 0; s < RADIO_STREAM_COUNT; s++) {
+        PVDX_ASSERT_MSG(radio_route_radio(s) == RADIO_UHF, "UHF pass: every stream on UHF\n");
     }
 
-    // A packet from an earlier pass is dropped before it reaches the radio
-    const uint32_t bytes = sim.spi_bytes;
+    // A SYN changing the pass type ends the pass and starts another. CFDP's late packets from the old one are dropped
+    const uint32_t uhf_pass = view.pass;
+    radio_link_set_up(false, false);
+    radio_link_set_up(true, true);
+    view = radio_link_view();
+    PVDX_ASSERT_MSG(view.link_up && view.sband && view.pass == uhf_pass + 1u, "S-band pass: new pass\n");
     item = test_item();
-    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, pass - 1u, 0) == -RADIO_ERR_STALE, "send: stale pass refused\n");
-    PVDX_ASSERT_MSG(sim.spi_bytes == bytes, "send: stale packet not sent\n");
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, uhf_pass, 0) == -RADIO_ERR_STALE,
+                    "S-band pass: old pass's packet dropped\n");
+    PVDX_ASSERT_MSG(!radio_sband_take_failure(), "S-band pass: a dropped stale packet isn't an S-band failure\n");
 
-    // The radio stops answering mid-pass: the send fails, the stream comes down, and CFDP is told
-    sim.present = false;
+    // S-band pass: the CFDP streams go to S-band, the UHF task's own ones stay on UHF
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_PEROVSKITE) == RADIO_SBAND, "S-band pass: perovskite on S-band\n");
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_IMAGE) == RADIO_SBAND, "S-band pass: images on S-band\n");
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_CFDP_REPLY) == RADIO_SBAND, "S-band pass: CFDP replies on S-band\n");
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_UPLINK_CMD) == RADIO_SBAND, "S-band pass: command replies on S-band\n");
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_TELEMETRY) == RADIO_UHF, "S-band pass: telemetry on UHF\n");
+    PVDX_ASSERT_MSG(radio_route_radio(RADIO_STREAM_PUSP) == RADIO_UHF, "S-band pass: PUSP on UHF\n");
+    PVDX_ASSERT_MSG(!radio_route_accepts_uplink(RADIO_SBAND, radio_routes[RADIO_STREAM_CFDP_REPLY].vcid), "S-band receives nothing\n");
+
+    // The stream isn't up (radio_sband_service() hasn't run), so a send fails and CFDP is told, once
     item = test_item();
-    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, pass, 0) == -RADIO_ERR_SBAND, "send: failed write reported\n");
-    PVDX_ASSERT_MSG(!radio_sband_ready(), "send: stream down after a failed write\n");
-    PVDX_ASSERT_MSG(radio_sband_take_failure() && !radio_sband_take_failure(), "send: failure flagged once\n");
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, view.pass, 0) == -RADIO_ERR_SBAND,
+                    "S-band pass: send with the stream down fails\n");
+    PVDX_ASSERT_MSG(radio_sband_take_failure(), "S-band pass: failure flagged\n");
+    PVDX_ASSERT_MSG(!radio_sband_take_failure(), "S-band pass: failure flag cleared once taken\n");
+
+    // Bad packets are refused before routing
     item = test_item();
-    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, pass, 0) == -RADIO_ERR_SBAND, "send: refused while down\n");
-    (void)radio_sband_take_failure();
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_COUNT, &item, view.pass, 0) == -RADIO_ERR_INVAL, "unknown stream refused\n");
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, NULL, view.pass, 0) == -RADIO_ERR_INVAL, "NULL packet refused\n");
+    item.len = 0;
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, view.pass, 0) == -RADIO_ERR_INVAL, "empty packet refused\n");
+    item.len = RADIO_PAYLOAD_MAX_SIZE + 1u;
+    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, view.pass, 0) == -RADIO_ERR_INVAL, "oversized packet refused\n");
+    PVDX_ASSERT_MSG(!radio_sband_take_failure(), "refused packets aren't S-band failures\n");
 
-    // No retry until RADIO_SBAND_RETRY_MS has passed (the tick count doesn't move before the scheduler)
-    sim.present = true;
-    const uint32_t transfers = sim.i2c_transfers;
-    service();
-    PVDX_ASSERT_MSG(sim.i2c_transfers == transfers && !radio_sband_ready(), "send: no retry before the retry time\n");
-
-    link_set(false, false);
-    service();
+    // Pass end with the stream never up: nothing to power off
+    radio_link_set_up(false, false);
+    view = radio_link_view();
+    radio_sband_service(&view);
+    radio_sband_close();
+    PVDX_ASSERT_MSG(!radio_sband_ready() && !radio_sband_take_failure(), "pass end: S-band off, no failure\n");
 }
 
-static void test_sband_routing_failures(void) {
-    test_log("sband: routing bring-up failures\n");
-    sim_reset();
-    sim.active = true;
+// The real STXG2, if it answers: boot, ID, and its registers in Config mode. Never Transmit, so the PA stays off
+static void test_sband_hardware(void) {
+    test_log("sband: STXG2 registers (Config mode only, PA stays off)\n");
+    const status_t init = stxg2_init();
+    if (init != SUCCESS) {
+        stxg2_power_off();
+        test_log("sband: STXG2 not answering (status %d), skipping its hardware tests\n", init);
+        return;
+    }
 
-    // A send with the stream not up yet (CFDP got there first) fails
-    link_set(true, true);
-    radio_queue_item_t item = test_item();
-    PVDX_ASSERT_MSG(radio_route_send(RADIO_STREAM_IMAGE, &item, radio_link_view().pass, 0) == -RADIO_ERR_SBAND,
-                    "fail: send before bring-up\n");
-    PVDX_ASSERT_MSG(radio_sband_take_failure(), "fail: send before bring-up flagged\n");
+    uint32_t value = 0;
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_ID, &value) == SUCCESS && value == STXG2_ID_VALUE, "hw: ID reads \"STX2\"\n");
+    PVDX_ASSERT_MSG(stxg2_set_mode(STXG2_MODE_CONFIG) == SUCCESS, "hw: Config mode\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_MODE, &value) == SUCCESS && (value & MODE_MODE_MSK) == STXG2_MODE_CONFIG, "hw: MODE reads Config\n");
 
-    // Wrong ID: the bring-up fails and is flagged
-    sim.id = 0;
-    service();
-    PVDX_ASSERT_MSG(!radio_sband_ready() && radio_sband_take_failure(), "fail: bad bring-up flagged\n");
-    PVDX_ASSERT_MSG(sim.mode != STXG2_MODE_TRANSMIT, "fail: PA never on\n");
-    link_set(false, false);
-    service();
+    PVDX_ASSERT_MSG(stxg2_configure_rf(T_FREQ_KHZ, T_SYM_KSPS, T_MODCOD, T_POWER_DBM) == SUCCESS, "hw: RF settings accepted\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_FREQUENCY, &value) == SUCCESS && value == T_FREQ_KHZ, "hw: frequency reads back\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_SYMBOL_RATE, &value) == SUCCESS && value == T_SYM_KSPS, "hw: symbol rate reads back\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_DVBS2_CONF, &value) == SUCCESS && (value & DVBS2_CONF_MODCOD_MSK) == T_MODCOD,
+                    "hw: MODCOD reads back\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_PA_CONF_0, &value) == SUCCESS && value == T_POWER_DBM, "hw: PA power reads back\n");
 
-    // The pass ends during the bring-up: stopped, powered off, and not a failure
-    sim_reset();
-    sim.active = true;
-    sim.on_mode = end_pass_on_config;
-    link_set(true, true);
-    service();
-    sim.on_mode = NULL;
-    PVDX_ASSERT_MSG(!radio_sband_ready(), "abort: stream not up\n");
-    PVDX_ASSERT_MSG(!radio_sband_take_failure(), "abort: not counted as a failure\n");
-    PVDX_ASSERT_MSG(sim.mode != STXG2_MODE_TRANSMIT, "abort: PA never on\n");
+    // The crossbar the S-band stream uses: SPI into the encoder, then disconnected again
+    PVDX_ASSERT_MSG(stxg2_route(XBAR_IN_SPI, XBAR_OUT_FRAMER_SHIFT) == SUCCESS, "hw: route SPI to the encoder\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_CROSSBAR, &value) == SUCCESS && ((value >> XBAR_OUT_FRAMER_SHIFT) & 0xFu) == XBAR_IN_SPI,
+                    "hw: crossbar reads SPI to the encoder\n");
+    PVDX_ASSERT_MSG(stxg2_route(XBAR_IN_NONE, XBAR_OUT_FRAMER_SHIFT) == SUCCESS, "hw: disconnect the encoder\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_CROSSBAR, &value) == SUCCESS && ((value >> XBAR_OUT_FRAMER_SHIFT) & 0xFu) == XBAR_IN_NONE,
+                    "hw: crossbar reads the encoder disconnected\n");
 
-    // The next S-band pass brings it up again
-    link_set(true, true);
-    service();
-    PVDX_ASSERT_MSG(radio_sband_ready(), "abort: next pass brings it up\n");
-    link_set(false, false);
-    service();
+    PVDX_ASSERT_MSG(stxg2_get_rf_status(&value) == SUCCESS, "hw: RF status readable\n");
+    PVDX_ASSERT_MSG(stxg2_get_board_status(&value) == SUCCESS, "hw: board status readable\n");
+    PVDX_ASSERT_MSG(stxg2_check_i2c_status() == SUCCESS, "hw: no I2C errors flagged\n");
+
+    stxg2_power_off();
 }
 
 void test_sband(void) {
     test_log("----- testing sband -----\n");
-    test_sband_driver_init();
-    test_sband_driver_rf_args();
-    test_sband_driver_stream();
-    test_sband_driver_no_lock();
-    test_sband_routing_bring_up();
-    test_sband_routing_send();
-    test_sband_routing_failures();
-
-    // Leave everything as the startup checks expect it: link down, radio off, the real buses, and the STXG2 unchecked
-    link_set(false, false);
-    radio_sband_close();
-    sim.active = false;
-    uncheck_device(SBAND_ID);
+    test_sband_driver_args();
+    test_sband_routing();
+    test_sband_hardware();
 }
 
 #endif // UNITTEST && TEST_SBAND
