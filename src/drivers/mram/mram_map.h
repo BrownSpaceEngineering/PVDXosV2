@@ -17,7 +17,7 @@
  *   0x094000  MRAM_REGION_ADCS                                                     4 KB
  *   0x095000  MRAM_REGION_PEROVSKITE                                              32 KB
  *   0x09D000  MRAM_REGION_DISPLAY                                                 12 KB
- *   0x0A0000  unused                                                               4 KB
+ *   0x0A0000  MRAM_REGION_DEVICES                                                  4 KB
  *   0x0A1000  MRAM_REGION_CAMERA                                                 380 KB, to the end of the chip
  */
 
@@ -38,6 +38,8 @@
 #define MRAM_PEROVSKITE_SIZE (0x8000u)
 #define MRAM_DISPLAY_ADDRESS (0x09D000u)
 #define MRAM_DISPLAY_SIZE (0x3000u) // One 256x64 4-bit image (8 KB) as a record, whose header takes it past 8 KB
+#define MRAM_DEVICES_ADDRESS (0x0A0000u)
+#define MRAM_DEVICES_SIZE (0x1000u)
 #define MRAM_CAMERA_ADDRESS (0x0A1000u)
 #define MRAM_CAMERA_SIZE (0x5F000u)
 
@@ -47,6 +49,7 @@ typedef enum {
     MRAM_REGION_PEROVSKITE,  // Sweep ring buffer, see perovskite_task.h
     MRAM_REGION_CAMERA,      // Last JPEG from capture_mram(), see arducam_driver.h
     MRAM_REGION_DISPLAY,     // The stored display image, see display_task.h
+    MRAM_REGION_DEVICES,     // Devices the ground disabled, see device_checks.h
     MRAM_REGION_COUNT,
 } mram_region_t;
 

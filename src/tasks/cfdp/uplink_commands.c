@@ -4,6 +4,7 @@
 
 #include "cfdp_task.h"
 #include "cfdp_utils.h"
+#include "checks/device_checks.h"
 #include "drivers/mram/mram_map.h"
 #include "globals.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
@@ -29,7 +30,13 @@ static struct {
     bool transmit_set; // TRANSMIT_ON_OFF
     bool transmit;
     bool reboot; // REBOOT
+    // ENABLE_DISABLE_DEVICE: bit n of devices_set is set if device n was toggled this pass, and its bit in
+    // devices_enabled holds the last state asked for
+    uint16_t devices_set;
+    uint16_t devices_enabled;
 } pending;
+
+_Static_assert(NUM_DEVICES <= 16, "pending.devices_set must have a bit for each device");
 
 // The inputs sent at the last pass exit. A copy, since the task manager reads it after the command is sent (see
 // get_state_input_update_command()), while `pending` starts filling again in the next pass
@@ -206,10 +213,25 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n) {
                 pending.inputs.new_values.power_state_override = (power_override_t)parsed->args.power_mode;
                 info("uplink: power override %u once the pass ends\n", parsed->args.power_mode);
                 break;
-            case ENABLE_DISABLE_DEVICE:
-                // TODO: to be done through the device mock system
-                info("uplink: command type %u not implemented yet, ignored\n", parsed->type);
+            case ENABLE_DISABLE_DEVICE: {
+                // Applied once the pass ends, so a device in use during the pass (S-band) isn't cut off mid-pass. The
+                // last state asked for a device in this pass is the one applied
+                const device_id_t device = (device_id_t)parsed->args.device_state.device; // < NUM_DEVICES, checked by the parser
+                if (!device_has_check(device)) {
+                    warning("uplink: %s has no device check, so it can't be disabled; ignored\n", device_name_of(device));
+                    break;
+                }
+                const uint16_t bit = (uint16_t)(1u << device);
+                pending.devices_set |= bit;
+                if (parsed->args.device_state.enabled) {
+                    pending.devices_enabled |= bit;
+                } else {
+                    pending.devices_enabled &= (uint16_t)~bit;
+                }
+                info("uplink: %s %s once the pass ends\n", device_name_of(device),
+                     parsed->args.device_state.enabled ? "enabled" : "disabled");
                 break;
+            }
             default:
                 break; // uplink_packet_parse already rejects unknown types
         }
@@ -231,6 +253,14 @@ void uplink_commands_pass_exit(void) {
     if (pending.transmit_set) {
         uhf_request_transmit(pending.transmit);
     }
+    for (device_id_t device = 0; device < NUM_DEVICES; device++) {
+        const uint16_t bit = (uint16_t)(1u << device);
+        if ((pending.devices_set & bit) != 0u) {
+            (void)device_set_ground_override(device, (pending.devices_enabled & bit) != 0u); // checked when dispatched
+        }
+    }
+    // Every pass, so a save that failed (e.g. MRAM busy or failed) is retried at the next one
+    (void)device_ground_overrides_save();
     // Last, since the task manager stops once it gets it
     if (pending.reboot) {
         uplink_send_direct(

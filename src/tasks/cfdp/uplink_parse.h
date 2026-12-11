@@ -25,7 +25,7 @@
 // commands are run from their data as is, MRAM ones have their data kept in MRAM
 // TODO: the sheet doesn't number the commands; these values assume they're numbered in table order from 0
 typedef enum uplink_cmd_type {
-    ENABLE_DISABLE_DEVICE = 0, // device (u16 device_id_t) | state (u8, 1 = enabled, 0 = disabled). Direct
+    ENABLE_DISABLE_DEVICE = 0, // device (u16 device_id_t) | state (u8, 1 = enabled, 0 = disabled). Direct, applied at pass exit
     UPDATE_DISPLAY,            // bitmap (u8[UPLINK_DISPLAY_BITMAP_SIZE]). MRAM
     TAKE_IV_CURVE,             // sampling resolution (u32). Direct
     SEND_IV_CURVE,             // u8, no meaning (the sheet gives its data as N/A). Direct

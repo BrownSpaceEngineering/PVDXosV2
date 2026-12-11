@@ -28,9 +28,10 @@ _Static_assert(MRAM_BURN_RECORD_ADDRESS >= MRAM_OS_START, "MRAM regions overlap"
 _Static_assert(MRAM_ADCS_ADDRESS >= MRAM_BURN_RECORD_ADDRESS + MRAM_BURN_RECORD_SIZE, "MRAM regions overlap");
 _Static_assert(MRAM_PEROVSKITE_ADDRESS >= MRAM_ADCS_ADDRESS + MRAM_ADCS_SIZE, "MRAM regions overlap");
 _Static_assert(MRAM_DISPLAY_ADDRESS >= MRAM_PEROVSKITE_ADDRESS + MRAM_PEROVSKITE_SIZE, "MRAM regions overlap");
-_Static_assert(MRAM_CAMERA_ADDRESS >= MRAM_DISPLAY_ADDRESS + MRAM_DISPLAY_SIZE, "MRAM regions overlap");
+_Static_assert(MRAM_DEVICES_ADDRESS >= MRAM_DISPLAY_ADDRESS + MRAM_DISPLAY_SIZE, "MRAM regions overlap");
+_Static_assert(MRAM_CAMERA_ADDRESS >= MRAM_DEVICES_ADDRESS + MRAM_DEVICES_SIZE, "MRAM regions overlap");
 _Static_assert(MRAM_CAMERA_ADDRESS + MRAM_CAMERA_SIZE <= MRAM_CHIP_SIZE, "MRAM regions must fit in the chip");
-_Static_assert(MRAM_REGION_COUNT == 5, "Add the new region to the table and checks above");
+_Static_assert(MRAM_REGION_COUNT == 6, "Add the new region to the table and checks above");
 
 static const struct {
     uint32_t address;
@@ -41,6 +42,7 @@ static const struct {
     [MRAM_REGION_PEROVSKITE] = {MRAM_PEROVSKITE_ADDRESS, MRAM_PEROVSKITE_SIZE},
     [MRAM_REGION_CAMERA] = {MRAM_CAMERA_ADDRESS, MRAM_CAMERA_SIZE},
     [MRAM_REGION_DISPLAY] = {MRAM_DISPLAY_ADDRESS, MRAM_DISPLAY_SIZE},
+    [MRAM_REGION_DEVICES] = {MRAM_DEVICES_ADDRESS, MRAM_DEVICES_SIZE},
 };
 
 typedef struct {

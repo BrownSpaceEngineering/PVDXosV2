@@ -62,8 +62,9 @@ void uncheck_device(device_id_t device_id);
 bool check_and_uncheck_device(device_id_t device_id);
 
 /**
- * \brief true when the device's last check failed: its driver calls are then no-ops that return placeholder values.
- * A device whose check hasn't run yet, or is running now, isn't disabled.
+ * \brief true when the device's last check failed, or the ground disabled it: its driver calls are then no-ops that
+ * return placeholder values. A device whose check hasn't run yet, or is running now, isn't disabled unless the ground
+ * disabled it.
  */
 bool device_disabled(device_id_t device_id);
 
@@ -81,6 +82,41 @@ void device_recheck_if_due(device_id_t device_id);
  * \return true if the device is disabled now
  */
 bool device_report_failure(device_id_t device_id);
+
+/**
+ * \brief sets or clears the ground override of a device (the uplink's ENABLE_DISABLE_DEVICE). A ground-disabled device
+ * is disabled whatever its check says: device_disabled() is true, its check never runs, and nothing re-enables it but
+ * another call with enabled = true. Enabling clears the override and, if the device's last check failed, makes its
+ * re-check due straight away. A change is only saved to MRAM by device_ground_overrides_save().
+ * Disabling the thermistors drives both heaters off first, so a heater isn't left on with nothing controlling it.
+ * \return false if the device can't be ground-disabled (it has no check function, so its drivers have no gates and
+ * disabling it would do nothing), else true
+ */
+bool device_set_ground_override(device_id_t device_id, bool enabled);
+
+/**
+ * \brief true when the device has a check function, which is what lets it be disabled (by its check or the ground)
+ */
+bool device_has_check(device_id_t device_id);
+
+/**
+ * \brief true when the ground has disabled the device (device_set_ground_override())
+ */
+bool device_ground_disabled(device_id_t device_id);
+
+/**
+ * \brief saves which devices the ground has disabled to MRAM, if that changed since the last successful save (or a save
+ * failed). Safe to call often: it only writes when there's something new. A NO_MRAM build saves nothing.
+ * \return true if MRAM holds the current overrides (or there's no MRAM to save to)
+ */
+bool device_ground_overrides_save(void);
+
+/**
+ * \brief restores the ground overrides saved in MRAM, so a device the ground disabled stays disabled across a reboot.
+ * Called once by main.c, before the startup device checks, so a ground-disabled device's check never runs. Without a
+ * valid record (never saved, or no chip has a good copy) every device starts enabled.
+ */
+void device_ground_overrides_restore(void);
 
 /**
  * gets the string corresponding to the name of a device, primarily for debugging purposes

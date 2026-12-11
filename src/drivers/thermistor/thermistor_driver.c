@@ -297,6 +297,13 @@ void heater_control_update(const uint16_t codes[THERM_COUNT]) {
     }
 }
 
+void heaters_off(void) {
+    for (uint8_t h = 0; h < THERM_HEATER_COUNT; h++) {
+        heater_on[h] = false;
+        gpio_set_pin_level(HEATER_PIN[h], HEATER_OFF_LEVEL);
+    }
+}
+
 bool heater_is_on(uint8_t heater) {
     if (heater >= THERM_HEATER_COUNT) {
         return false;

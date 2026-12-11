@@ -1369,6 +1369,52 @@ void test_uplink_parse(void) {
     uint8_t bad_device_state[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
                                   0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x02};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device_state, sizeof(bad_device_state)), "unknown device state rejected\n");
+
+    // Ground device override, on the camera. These run before the startup device checks, so the camera hasn't been
+    // checked, and a ground-disabled device's check doesn't touch the hardware. The camera may be ground-disabled from
+    // MRAM (restored before the tests): it's enabled for the test, and its override is put back (and saved) at the end
+    const bool camera_was_ground_disabled = device_ground_disabled(CAMERA_ID);
+    (void)device_set_ground_override(CAMERA_ID, true);
+    PVDX_ASSERT_MSG(!device_disabled(CAMERA_ID) && !device_ground_disabled(CAMERA_ID), "camera starts out enabled\n");
+    PVDX_ASSERT_MSG(device_set_ground_override(CAMERA_ID, false), "camera can be ground-disabled\n");
+    PVDX_ASSERT_MSG(device_disabled(CAMERA_ID) && device_ground_disabled(CAMERA_ID), "ground disable disables the camera\n");
+    PVDX_ASSERT_MSG(!check_device(CAMERA_ID), "ground-disabled camera fails its check without running it\n");
+    device_recheck_if_due(CAMERA_ID);
+    PVDX_ASSERT_MSG(device_report_failure(CAMERA_ID) && device_disabled(CAMERA_ID), "checks don't re-enable a ground-disabled camera\n");
+    PVDX_ASSERT_MSG(device_set_ground_override(CAMERA_ID, true), "camera can be ground-enabled\n");
+    PVDX_ASSERT_MSG(!device_disabled(CAMERA_ID) && !device_ground_disabled(CAMERA_ID), "ground enable restores the camera\n");
+
+    // A device with no check can't be disabled
+    PVDX_ASSERT_MSG(!device_set_ground_override(DISPLAY_ID, false) && !device_disabled(DISPLAY_ID), "display can't be ground-disabled\n");
+
+    // Through an uplink: camera enabled, then disabled, then the display (refused). Only the camera's last state is
+    // applied, and only once the pass ends
+    static uint8_t toggles[] = {'P',  'V',  'D',  'X',  'G',  'S',  0x00, 0x00, 0x00, 0x1B, 0x00, 0x03, 0x00, 0x00, 0x00,
+                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                0x03, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00};
+    uplink_commands_dispatch(toggles, sizeof(toggles));
+    PVDX_ASSERT_MSG(!device_disabled(CAMERA_ID), "uplinked device toggle waits for the pass to end\n");
+    uplink_commands_pass_exit();
+    PVDX_ASSERT_MSG(device_ground_disabled(CAMERA_ID) && !device_disabled(DISPLAY_ID), "last uplinked device state applied\n");
+
+#ifndef NO_MRAM
+    // The pass exit saved the camera's disable: it's restored from MRAM after being cleared in RAM only
+    (void)device_set_ground_override(CAMERA_ID, true);
+    device_ground_overrides_restore();
+    PVDX_ASSERT_MSG(device_ground_disabled(CAMERA_ID), "ground disable restored from MRAM\n");
+#endif
+
+    toggles[33] = 0x01; // the camera's second command enables it
+    uplink_commands_dispatch(toggles, sizeof(toggles));
+    uplink_commands_pass_exit();
+    PVDX_ASSERT_MSG(!device_ground_disabled(CAMERA_ID), "uplinked device enable applied\n");
+#ifndef NO_MRAM
+    device_ground_overrides_restore();
+    PVDX_ASSERT_MSG(!device_ground_disabled(CAMERA_ID), "ground enable restored from MRAM\n");
+#endif
+
+    (void)device_set_ground_override(CAMERA_ID, !camera_was_ground_disabled);
+    PVDX_ASSERT_MSG(device_ground_overrides_save(), "camera's override put back in MRAM\n");
 }
 
     // Tests that the hard float ABI works: FPU arithmetic, float args/returns passed in s registers, and libm calls.

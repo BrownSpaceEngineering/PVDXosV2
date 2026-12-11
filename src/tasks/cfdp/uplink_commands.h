@@ -18,8 +18,8 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n);
 
 /**
  * Sends what this pass's uplinked commands change for tasks that don't run during a pass: one state machine input
- * update, the perovskite sampling resolution, transmit on/off, and a reboot last. Run by the CFDP task as it parks on
- * leaving the pass state
+ * update, the perovskite sampling resolution, transmit on/off, device toggles (saved to MRAM), and a reboot last. Run
+ * by the CFDP task as it parks on leaving the pass state
  */
 void uplink_commands_pass_exit(void);
 

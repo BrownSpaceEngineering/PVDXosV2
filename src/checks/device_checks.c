@@ -51,9 +51,19 @@ typedef struct device_check_state {
     bool checking;              // the check function is running, so its own driver calls get through the gate
     bool ever_checked;          // a result exists, so a later change of it gets logged
     TickType_t last_check_tick; // when the check function last ran
+    bool ground_disabled;       // disabled by the ground (device_set_ground_override()), whatever the check says
 } device_check_state_t;
 
 static device_check_state_t device_states[NUM_DEVICES] = {0}; // inits every field to false/0 for each entry
+
+// The ground overrides changed since device_ground_overrides_save() last saved them (or that save failed)
+static bool ground_overrides_unsaved = false;
+
+// Saved in MRAM_REGION_DEVICES: bit n set if device n is ground-disabled. A record whose size changes is rejected, so
+// this stays a uint32_t (room for 32 devices) as devices are added
+#define DEVICE_OVERRIDES_RECORD_OFFSET 0x000u
+typedef uint32_t device_overrides_record_t;
+_Static_assert(NUM_DEVICES <= 32, "device_overrides_record_t must have a bit for each device");
 
 static bool (*device_check_functions[NUM_DEVICES])(void) = {
     //    func ptr      |  device_id_t
@@ -104,8 +114,12 @@ bool check_device(device_id_t device_id) {
         warning("Check function for device_id %s is NULL\n", device_name_of(device_id));
         return false;
     }
-    // only run the check function if "checked" is false for a device
     device_check_state_t *const state = &device_states[device_id];
+    // A ground-disabled device isn't touched at all, and its last result is kept for when the ground enables it again
+    if (state->ground_disabled) {
+        return false;
+    }
+    // only run the check function if "checked" is false for a device
     if (!state->checked) {
         const bool was_valid = state->valid;
         state->checking = true;
@@ -134,11 +148,11 @@ bool device_disabled(device_id_t device_id) {
         return false;
     }
     const device_check_state_t *const state = &device_states[device_id];
-    return state->checked && !state->valid && !state->checking;
+    return state->ground_disabled || (state->checked && !state->valid && !state->checking);
 }
 
 void device_recheck_if_due(device_id_t device_id) {
-    if (!device_disabled(device_id)) {
+    if (!device_disabled(device_id) || device_states[device_id].ground_disabled) {
         return;
     }
     if (xTaskGetTickCount() - device_states[device_id].last_check_tick < pdMS_TO_TICKS(DEVICE_RECHECK_INTERVAL_MS)) {
@@ -153,8 +167,9 @@ bool device_report_failure(device_id_t device_id) {
         return false;
     }
     const device_check_state_t *const state = &device_states[device_id];
+    // A disabled device is re-checked by device_recheck_if_due() (a ground-disabled one never is)
     if (state->checking || device_disabled(device_id)) {
-        return device_disabled(device_id); // A disabled device is re-checked by device_recheck_if_due()
+        return device_disabled(device_id);
     }
     if (state->checked && xTaskGetTickCount() - state->last_check_tick < pdMS_TO_TICKS(DEVICE_FAILURE_RECHECK_MS)) {
         return false;
@@ -162,6 +177,100 @@ bool device_report_failure(device_id_t device_id) {
     debug("%s failed in use, checking it again\n", device_name_of(device_id));
     uncheck_device(device_id);
     return !check_device(device_id);
+}
+
+bool device_has_check(device_id_t device_id) {
+    return device_id < NUM_DEVICES && device_check_functions[device_id] != NULL;
+}
+
+bool device_set_ground_override(device_id_t device_id, bool enabled) {
+    if (!device_has_check(device_id)) {
+        return false;
+    }
+    device_check_state_t *const state = &device_states[device_id];
+    if (state->ground_disabled == !enabled) {
+        info("%s already ground-%s\n", device_name_of(device_id), enabled ? "enabled" : "disabled");
+        return true;
+    }
+
+    // TODO(flagged): the ground can disable UHF_ID, the only uplink radio. Nothing can then reach the satellite to enable
+    // it again, so it stays off until something else reboots the board (the override is RAM only). Revisit whether UHF
+    // should be refused, or come back on by itself after a timeout
+    if (!enabled) {
+        // TODO(flagged): heaters forced off on a ground disable of the thermistors. Without readings nothing controls
+        // them, and with the thermistor task suspended a heater left on would stay on. Revisit whether the ground should
+        // be able to leave them in some other state. After the flag, so a control step that runs later reads the
+        // disabled placeholder (warmer than HEATER_OFF_C) and leaves them off
+        state->ground_disabled = true;
+        ground_overrides_unsaved = true;
+        if (device_id == THERMISTOR_ID) {
+            heaters_off();
+        }
+        info("%s disabled by the ground: its driver calls are now no-ops\n", device_name_of(device_id));
+        return true;
+    }
+
+    taskENTER_CRITICAL();
+    state->ground_disabled = false;
+    ground_overrides_unsaved = true;
+    // A device whose last check failed is re-checked by its owning task on its next device_recheck_if_due(), instead of
+    // DEVICE_RECHECK_INTERVAL_MS after that check. Its check isn't run here: it must run in the task that owns the device
+    if (state->checked && !state->valid) {
+        state->last_check_tick = xTaskGetTickCount() - pdMS_TO_TICKS(DEVICE_RECHECK_INTERVAL_MS);
+    }
+    const bool recheck_due = state->checked && !state->valid;
+    taskEXIT_CRITICAL();
+    info("%s enabled by the ground%s\n", device_name_of(device_id), recheck_due ? ", re-checked by its task before use" : "");
+    return true;
+}
+
+bool device_ground_disabled(device_id_t device_id) {
+    return device_id < NUM_DEVICES && device_states[device_id].ground_disabled;
+}
+
+bool device_ground_overrides_save(void) {
+    if (!ground_overrides_unsaved) {
+        return true;
+    }
+#ifdef NO_MRAM
+    ground_overrides_unsaved = false;
+    return true;
+#else
+    device_overrides_record_t record = 0;
+    for (device_id_t device_id = 0; device_id < NUM_DEVICES; device_id++) {
+        if (device_states[device_id].ground_disabled) {
+            record |= (device_overrides_record_t)1u << device_id;
+        }
+    }
+    if (!mram_record_save(MRAM_REGION_DEVICES, DEVICE_OVERRIDES_RECORD_OFFSET, &record, sizeof(record))) {
+        warning("device overrides: MRAM save failed, will retry\n");
+        return false;
+    }
+    ground_overrides_unsaved = false;
+    info("device overrides: saved 0x%08lx\n", (unsigned long)record);
+    return true;
+#endif
+}
+
+void device_ground_overrides_restore(void) {
+#ifdef NO_MRAM
+    info("device overrides: NO_MRAM build, none restored\n");
+#else
+    device_overrides_record_t record = 0;
+    if (!mram_record_load(MRAM_REGION_DEVICES, DEVICE_OVERRIDES_RECORD_OFFSET, &record, sizeof(record))) {
+        info("device overrides: none saved, every device enabled\n");
+        return;
+    }
+    for (device_id_t device_id = 0; device_id < NUM_DEVICES; device_id++) {
+        // A device that has lost its check since the save can't be disabled any more (device_set_ground_override())
+        const bool disabled = (record & ((device_overrides_record_t)1u << device_id)) != 0u && device_has_check(device_id);
+        device_states[device_id].ground_disabled = disabled;
+        if (disabled) {
+            // Its driver was never initialised this boot, so the device (heaters included) is still in its reset state
+            warning("%s disabled by the ground before this boot: its driver calls are no-ops\n", device_name_of(device_id));
+        }
+    }
+#endif
 }
 
 void uncheck_device(device_id_t device_id) {

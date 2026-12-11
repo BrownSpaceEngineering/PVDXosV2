@@ -79,5 +79,8 @@ status_t therm_read_all(uint16_t codes[THERM_COUNT], float temps[THERM_COUNT]);
 void heater_control_update(const uint16_t codes[THERM_COUNT]);
 // Last commanded state of a heater (0 or 1).
 bool heater_is_on(uint8_t heater);
+// Drives both heater enable lines off, whether or not the thermistors are disabled. The next
+// heater_control_update() decides again from the readings.
+void heaters_off(void);
 
 #endif // THERMISTOR_DRIVER_H

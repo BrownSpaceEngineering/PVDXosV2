@@ -472,6 +472,10 @@ void pvdx_main(void) {
     // Before the tests, which exercise the USLP transmit path and its mutex
     ccsds_init();
 
+    // Before the device checks, so a device the ground disabled before this reboot isn't checked (or touched) at all,
+    // and before the tests, which put back whatever overrides they find
+    device_ground_overrides_restore();
+
 /* -------------------------------------- TESTS ---------------------------------------------- */
 #ifdef UNITTEST
     tests_run();
