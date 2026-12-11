@@ -22,9 +22,9 @@
 #include "uplink_commands.h"
 #include "watchdog_task.h"
 
-// How long the task manager waits for the CFDP task to park. Parking powers S-band off at once, and the transaction loop
-// stops for it, but an S-band bring-up only sees the request between its steps: one STXG2 mode change waits up to 4 s
-// for a radio that doesn't answer (see radio_sband_service())
+// How long the task manager waits for the CFDP task to park. Parking powers S-band off at once, the transaction loop
+// stops for it, and an S-band bring-up checks for it on every STXG2 poll (sband_step()), so it sees it within one poll
+// plus an I2C transfer or two. Missing this deadline is fatal (task_manager_disable_task())
 #define CFDP_PARK_TIMEOUT_MS 3000
 
 // How often the transaction loop below checks in with the watchdog. On S-band nothing holds it back (no queue to fill),

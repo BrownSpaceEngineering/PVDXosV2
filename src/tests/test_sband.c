@@ -139,6 +139,14 @@ static void test_sband_routing(void) {
     PVDX_ASSERT_MSG(!radio_sband_ready() && !radio_sband_take_failure(), "pass end: S-band off, no failure\n");
 }
 
+// A step that stops whatever it's passed to, counting its calls
+static uint32_t step_calls = 0;
+static bool step_stop(void) {
+    step_calls++;
+    return false;
+}
+static const uint8_t words_for_stopped[4] = {0x1A, 0xCF, 0xFC, 0x1D};
+
 // The real STXG2, if it answers: boot, ID, and its registers in Config mode. Never Transmit, so the PA stays off
 static void test_sband_hardware(void) {
     test_log("sband: STXG2 registers (Config mode only, PA stays off)\n");
@@ -172,6 +180,17 @@ static void test_sband_hardware(void) {
     PVDX_ASSERT_MSG(stxg2_get_rf_status(&value) == SUCCESS, "hw: RF status readable\n");
     PVDX_ASSERT_MSG(stxg2_get_board_status(&value) == SUCCESS, "hw: board status readable\n");
     PVDX_ASSERT_MSG(stxg2_check_i2c_status() == SUCCESS, "hw: no I2C errors flagged\n");
+
+    // A stream start the caller stops on its first poll returns at once and never reaches Transmit (what CFDP relies on
+    // to park in time). The stop comes before the Transmit mode write, so the PA stays off
+    step_calls = 0;
+    PVDX_ASSERT_MSG(stxg2_stream_begin(T_FREQ_KHZ, T_SYM_KSPS, T_MODCOD, T_POWER_DBM, step_stop) == ERROR_NOT_READY,
+                    "hw: stream start stopped by the caller\n");
+    PVDX_ASSERT_MSG(step_calls == 1, "hw: stopped on the first step\n");
+    PVDX_ASSERT_MSG(stxg2_read_reg(REG_MODE, &value) == SUCCESS && (value & MODE_MODE_MSK) != STXG2_MODE_TRANSMIT,
+                    "hw: stopped stream start never reached Transmit\n");
+    PVDX_ASSERT_MSG(stxg2_stream_send(words_for_stopped, sizeof(words_for_stopped)) == ERROR_NOT_READY,
+                    "hw: no stream after a stopped start\n");
 
     stxg2_power_off();
 }

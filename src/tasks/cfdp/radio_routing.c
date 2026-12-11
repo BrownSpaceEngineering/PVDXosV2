@@ -259,9 +259,19 @@ static bool sband_still_wanted(void) {
     return !cfdp_stop_requested() && view.link_up && view.sband && view.pass == sband_pass;
 }
 
-// Run between the steps of the S-band bring-up. Stops it if the CFDP task is being suspended or the pass is over
+// How often the S-band bring-up checks in with the watchdog. sband_step() runs on every driver poll (10 ms), far more
+// often than a check-in is needed, and each check-in is a command on the watchdog's queue
+#define SBAND_STEP_CHECKIN_MS 1000
+
+// Run between the steps of the S-band bring-up and on every poll inside them. Stops it if the CFDP task is being
+// suspended or the pass is over, so CFDP sees a park request within one poll
 static bool sband_step(void) {
-    cfdp_checkin();
+    static TickType_t last_checkin = 0;
+    const TickType_t now = xTaskGetTickCount();
+    if (now - last_checkin >= pdMS_TO_TICKS(SBAND_STEP_CHECKIN_MS)) {
+        cfdp_checkin();
+        last_checkin = now;
+    }
     return sband_still_wanted();
 }
 
