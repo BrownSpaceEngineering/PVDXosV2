@@ -118,8 +118,11 @@ static state_id_t picture_capture_next_state(const input_t *const input) {
 
 // Both pass states stay until the UHF task ends the pass, and move straight to the other one if a SYN changes the pass
 // type (going through IDLE would suspend CFDP and drop its transaction). Leaving suspends CFDP, which first drops its
-// transaction and powers S-band off (cfdp_prepare_suspend())
+// transaction and powers S-band off (cfdp_prepare_suspend()). The S-band transmitter is the biggest load, so an S-band
+// pass also ends on low power; the ground can keep it going with the FORCE_HIGH power override
 static state_id_t sband_pass_next_state(const input_t *const input) {
+    if (power_low(input))
+        return STATE_LOW_POWER_IDLE;
     if (input->uhf_pass_pending)
         return STATE_UHF_PASS;
     if (!input->sband_pass_pending)

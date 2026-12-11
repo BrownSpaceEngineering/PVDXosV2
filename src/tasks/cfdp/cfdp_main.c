@@ -22,9 +22,14 @@
 #include "uplink_commands.h"
 #include "watchdog_task.h"
 
-// How long the task manager waits for the CFDP task to park. An S-band bring-up step can block for up to 2 s before it
-// sees the request (see radio_sband_service())
+// How long the task manager waits for the CFDP task to park. Parking powers S-band off at once, and the transaction loop
+// stops for it, but an S-band bring-up only sees the request between its steps: one STXG2 mode change waits up to 4 s
+// for a radio that doesn't answer (see radio_sband_service())
 #define CFDP_PARK_TIMEOUT_MS 3000
+
+// How often the transaction loop below checks in with the watchdog. On S-band nothing holds it back (no queue to fill),
+// so it can send a whole file (an image is up to ARDUCAM_MRAM_IMAGE_SIZE) without returning to the main loop
+#define CFDP_TRANSACT_CHECKIN_MS 1000
 
 // CFDP Memory Stores. PDUs go to and from the radio through its uplink_queue/downlink_queue (see cfdp_utils.c)
 cfdp_task_memory_t cfdp_mem;
@@ -223,10 +228,16 @@ void main_cfdp(void *pvParameters) {
         if (cfdp_txn_store.active) {
             cfdp_transaction_t *txn = &cfdp_txn_store.txn;
 
-            // Runs until the transaction is waiting on a received PDU, the downlink queue is full, or it has finished
+            // Runs until the transaction is waiting on a received PDU, the downlink queue is full, or it has finished.
+            // Checks in while it runs, and stops if the task manager wants CFDP to park (the transaction is dropped then)
+            TickType_t last_checkin = xTaskGetTickCount();
             do {
                 result = cfdp_transact(txn);
-            } while (result == CFDP_RESULT_IN_PROGRESS);
+                if (xTaskGetTickCount() - last_checkin >= pdMS_TO_TICKS(CFDP_TRANSACT_CHECKIN_MS)) {
+                    cfdp_checkin();
+                    last_checkin = xTaskGetTickCount();
+                }
+            } while (result == CFDP_RESULT_IN_PROGRESS && !cfdp_stop_requested());
 
             if (radio_sband_take_failure()) {
                 warning("cfdp: S-band failed, killing txn %lu\n", txn->transaction_id.seq_num);
