@@ -72,6 +72,15 @@ static state_id_t idle_next_state(const input_t *const input) {
     return STATE_IDLE;
 }
 
+#ifdef ADCS_POLARITY_TEST
+// IDLE in a polarity test build: only low battery leaves it
+static state_id_t polarity_test_idle_next_state(const input_t *const input) {
+    if (input->battery_level < LOW_BATTERY_LEVEL)
+        return STATE_LOW_POWER_IDLE;
+    return STATE_IDLE;
+}
+#endif
+
 static state_id_t perovskite_capture_next_state(const input_t *const input) {
      if (input->perovskite_data_ready_for_downlink || input->uhf_pass_pending || input->sband_pass_pending)
         // TODO: perov task needs to implement on_suspend
@@ -180,6 +189,19 @@ state_t mission_states[NUM_STATES];
 
 // The table is filled in at startup rather than at build time so that it can use the p_..._task pointers
 void init_states(void) {
+#ifdef ADCS_POLARITY_TEST
+    // Polarity test build: only ADCS (the test) and the fuel gauge (for low power idle, where the test holds the coils
+    // off) exist, and the state machine only moves between IDLE and LOW_POWER_IDLE. Any other state goes straight back
+    // to IDLE, and IDLE never goes to them, so no entry action ever sends a command to a task that isn't there.
+    for (state_id_t state = 0; state < NUM_STATES; state++) {
+        mission_states[state] =
+            (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task}, .fetch_next_state = unimplemented_next_state};
+    }
+    mission_states[STATE_IDLE].fetch_next_state = polarity_test_idle_next_state;
+    mission_states[STATE_LOW_POWER_IDLE].fetch_next_state = low_power_idle_next_state;
+    return;
+#endif
+
     // TODO: remove once every state has its own line below. Until then, a state that is not set up
     // runs only the always-on tasks and goes straight back to idle.
     // The fuel gauge task runs in every state: it supplies battery_level, which LOW_POWER_IDLE needs to recover.

@@ -251,7 +251,7 @@ typedef struct {
 
 // Reads the record from the first MRAM module holding a valid copy. A missing record is replaced by a fresh one,
 // which means the full wait runs again: waiting too long is safer than burning too early.
-static burn_record_t load_burn_record(void) {
+[[maybe_unused]] static burn_record_t load_burn_record(void) {
     burn_record_t record;
 #ifdef NO_MRAM
     // A NO_MRAM build keeps the record only in RAM, so every boot starts a fresh one
@@ -266,7 +266,7 @@ static burn_record_t load_burn_record(void) {
 }
 
 // Writes the record to all three MRAM modules
-static void save_burn_record(const burn_record_t *const p_record) {
+[[maybe_unused]] static void save_burn_record(const burn_record_t *const p_record) {
 #ifdef NO_MRAM
     (void)p_record;
 #else
@@ -277,7 +277,7 @@ static void save_burn_record(const burn_record_t *const p_record) {
 }
 
 // Reads every battery pack and gives the lowest state of charge among those that read. False if none read.
-static bool read_lowest_pack_soc(float *const p_soc_pct) {
+[[maybe_unused]] static bool read_lowest_pack_soc(float *const p_soc_pct) {
     fg_reading_t packs[FG_NUM_PACKS];
     (void)fg_read_all(packs); // warns about each pack that fails
     bool any_valid = false;
@@ -335,6 +335,10 @@ void pvdx_main(void) {
     }
 #endif
 
+#ifdef ADCS_POLARITY_TEST
+    // Polarity test build: no burn record (so nothing is written to MRAM here), no burn wire, no burn-sequence beacons
+    warning_impl("[!] ADCS_POLARITY_TEST build: only the polarity test runs; no burn wire, no radio, no other tasks\n");
+#else
     burn_record_t burn_record = load_burn_record();
     burn_record.boot_count++;
 
@@ -410,14 +414,19 @@ void pvdx_main(void) {
         info_impl("[+] BURN_SEQUENCE_FIRE_BURN_WIRE is not defined: burn wire not fired\n");
 #endif
     }
+#endif // ADCS_POLARITY_TEST
 
     spi_m_sync_enable(&SPI_MAGNETOMETER_GYRO);
 
+#ifndef ADCS_POLARITY_TEST
     // Start the RTC (and the UHF radio's timestamp counter it is calibrated against) before any task reads the time.
-    // The UHF radio task calibrates it from then on, since it owns the radio's SPI bus
+    // The UHF radio task calibrates it from then on, since it owns the radio's SPI bus.
+    // Not in a polarity test build, which never touches the radio: the test keeps time with the tick count, and UTC
+    // stays unset, so nothing reads the RTC.
     if (init_rtc_hardware() != SUCCESS) {
         warning("rtc: Hardware initialization failed\n");
     }
+#endif
 
     log_boot_record();
 
@@ -428,11 +437,16 @@ void pvdx_main(void) {
 
     /* ---------- DEVICE CHECKS ---------- */
 
+#ifdef ADCS_POLARITY_TEST
+    // Polarity test build: no startup check of every device (it would set up the radio, S-band, camera, ...). The ADCS
+    // task checks the magnetometer and gyro itself, and the fuel gauge task sets up its gauges.
+#else
     configure_camera_rtt_channel();
 
     bool at_least_one_failed = check_all_devices_on_startup();
     info("AT_LEAST_ONE_DEVICE_FAILED: %d\n", at_least_one_failed);
     (void)at_least_one_failed; // unused when info() compiles out
+#endif
 
     /* ---------- POST-BURN STEPS, TWO MINUTES APART ---------- */
 
@@ -469,7 +483,7 @@ void pvdx_main(void) {
 
     /* ---------- COSMIC MONKEY TASK ---------- */
 
-#if defined(UNITTEST) || defined(DEVBUILD)
+#if (defined(UNITTEST) || defined(DEVBUILD)) && !defined(ADCS_POLARITY_TEST)
     #if defined(UNITTEST)
     cm_args.frequency = 1;
     #endif

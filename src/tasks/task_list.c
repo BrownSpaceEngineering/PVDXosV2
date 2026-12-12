@@ -23,6 +23,15 @@
 #include "tasks/thermistor/thermistor_task.h"
 #include "uhf_radio/uhf_radio_task.h"
 
+// An ADCS_POLARITY_TEST build runs only what the polarity test needs (see task_list[] below). Tasks left out of
+// task_list[] are never created; these flags keep them disabled too, so a command sent to one is refused rather than
+// queued on a queue that doesn't exist.
+#ifdef ADCS_POLARITY_TEST
+    #define ENABLED_OUTSIDE_POLARITY_TEST false
+#else
+    #define ENABLED_OUTSIDE_POLARITY_TEST true
+#endif
+
 // Define task structs; tasks are mutable so not constant
 pvdx_task_t watchdog_task = {.name = "Watchdog",
                              .enabled = true,
@@ -75,7 +84,7 @@ pvdx_task_t adcs_task = {.name = "ADCS",
                          .task_type = SENSOR};
 
 pvdx_task_t display_task = {.name = "Display",
-                            .enabled = true,
+                            .enabled = ENABLED_OUTSIDE_POLARITY_TEST,
                             .handle = NULL,
                             .command_queue = NULL,
                             .init = init_display,
@@ -92,7 +101,7 @@ pvdx_task_t display_task = {.name = "Display",
 
 pvdx_task_t heartbeat_task = {
     .name = "Heartbeat",
-    .enabled = true,
+    .enabled = ENABLED_OUTSIDE_POLARITY_TEST,
     .handle = NULL,
     .command_queue = NULL,
     .init = NULL,
@@ -125,7 +134,7 @@ pvdx_task_t cfdp_task = {.name = "CFDP",
                          .task_type = ACTUATOR};
 
 pvdx_task_t uhf_radio_task = {.name = "Radio",
-                              .enabled = true,
+                              .enabled = ENABLED_OUTSIDE_POLARITY_TEST,
                               .handle = NULL,
                               .command_queue = NULL,
                               .init = init_uhf_radio,
@@ -247,11 +256,19 @@ pvdx_task_t *const task_list_null_terminator = NULL;
 // ***********************************************************************
 // NOTE: Watchdog task must be first in the list, Command Dispatcher second, and Task Manager third.
 // If you change the order of any of these, make sure that main.c reflects the change and update this comment.
+#ifdef ADCS_POLARITY_TEST
+// Only the polarity test (ADCS) and what it relies on: the fuel gauge supplies the battery level that puts the
+// satellite in low power idle, where the test holds the coils off. No radio, no CFDP, nothing else is even created.
+pvdx_task_t *task_list[] = {
+    p_watchdog_task, p_task_manager_task, p_adcs_task, p_fuel_gauge_task, task_list_null_terminator,
+};
+#else
 pvdx_task_t *task_list[] = {
     p_watchdog_task,  p_task_manager_task, p_adcs_task,       p_display_task, p_heartbeat_task,  p_cfdp_task,
     p_uhf_radio_task, p_fuel_gauge_task,   p_thermistor_task, p_camera_task,  p_perovskite_task, p_reflash_task,
     task_list_null_terminator,
 };
+#endif
 
 /**
  * \fn get_current_task

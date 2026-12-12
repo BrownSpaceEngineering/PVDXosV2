@@ -69,9 +69,11 @@ void main_adcs(void *pvParameters) {
     if (!check_device(GYROSCOPE_ID)) {
         warning("adcs: gyro failed its device check\n");
     }
+#ifndef ADCS_POLARITY_TEST // the polarity test doesn't use the photodiodes
     if (!check_device(PHOTODIODE_ID)) {
         warning("adcs: photodiodes failed their device check\n");
     }
+#endif
 
 #ifdef ADCS_POLARITY_TEST
     // Replaces the control loop below: body() and adcs_drive_magnetorquers() never run in this build
