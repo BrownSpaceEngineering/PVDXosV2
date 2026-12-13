@@ -157,7 +157,7 @@ TEST_DEFINES := $(addprefix -DTEST_,$(SELECTED_TESTS))
 # Build-specific flags
 CFLAGS_DEV := -DDEVBUILD
 CFLAGS_UNITTEST := -DUNITTEST -DDEVBUILD -Wno-unused-variable $(TEST_DEFINES)
-CFLAGS_RELEASE := -DRELEASE -O2
+CFLAGS_RELEASE := -DRELEASE
 
 ### All these variables are exported to the child makefile, and affect its behavior ###
 # Build directories the child makefile creates before compiling
