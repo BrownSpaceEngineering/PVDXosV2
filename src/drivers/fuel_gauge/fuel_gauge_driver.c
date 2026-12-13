@@ -160,6 +160,31 @@ static inline float fg_conv_current(uint16_t raw) {
 
 static status_t fg_read_pack_locked(uint8_t channel, fg_reading_t *out);
 
+// Whether a reading is physically possible (FG_*_MIN / _MAX); logs the first value that isn't. Values are logged as
+// integer milli-units, as elsewhere here, to avoid relying on %f.
+static bool fg_reading_plausible(uint8_t channel, const fg_reading_t *r) {
+    const char *what = NULL;
+    float value = 0.0f;
+    if (!(r->soc_pct >= FG_SOC_MIN_PCT && r->soc_pct <= FG_SOC_MAX_PCT)) {
+        what = "SOC (m%)";
+        value = r->soc_pct;
+    } else if (!(r->pack_voltage >= FG_PACK_V_MIN && r->pack_voltage <= FG_PACK_V_MAX)) {
+        what = "pack voltage (mV)";
+        value = r->pack_voltage;
+    } else if (!(r->current_a >= -FG_CURRENT_MAX_A && r->current_a <= FG_CURRENT_MAX_A)) {
+        what = "current (mA)";
+        value = r->current_a;
+    } else if (!(r->temp_c >= FG_TEMP_MIN_C && r->temp_c <= FG_TEMP_MAX_C)) {
+        what = "temperature (mC)";
+        value = r->temp_c;
+    }
+    if (what != NULL) {
+        warning("fuel_gauge: pack %u %s %ld out of range, reading discarded\n", channel, what, (long)(value * 1000.0f));
+        return false;
+    }
+    return true;
+}
+
 #if FG_MUX_GAUGE_TEST
 static status_t fg_mux_gauge_test_locked(uint8_t channel, fg_reading_t *out, uint16_t *devname, uint16_t *status) {
     if (out == NULL || devname == NULL || status == NULL || channel >= FG_NUM_PACKS) {
@@ -356,6 +381,9 @@ static status_t fg_read_pack_locked(uint8_t channel, fg_reading_t *out) {
     out->pack_voltage = fg_conv_batt(batt);
     out->current_a = fg_conv_current(current);
     out->temp_c = fg_conv_temp(temp);
+    if (!fg_reading_plausible(channel, out)) {
+        return ERROR_SANITY_CHECK_FAILED; // out->valid stays false: left out like a failed read
+    }
     out->valid = true;
     return SUCCESS;
 }

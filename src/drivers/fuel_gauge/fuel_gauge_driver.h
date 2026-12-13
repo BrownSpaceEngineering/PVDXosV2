@@ -69,6 +69,16 @@
 
 // What a pack reads while the fuel gauges are disabled (failed their device check): a full 2S pack at room temperature,
 // so a dead gauge never forces the satellite into low power
+// Plausible readings. A read that I2C carries without error can still be wrong (plain register reads have no
+// checksum, so a bit flipped on the bus goes unnoticed): a reading outside these is treated as a failed read.
+#define FG_SOC_MIN_PCT 0.0f
+#define FG_SOC_MAX_PCT 100.0f
+#define FG_PACK_V_MIN 4.2f      // The MAX17205 needs VBATT >= 4.2 V to run at all (datasheet electrical characteristics)
+#define FG_PACK_V_MAX 9.0f      // 2 Li-ion cells in series; the MP2672A charger regulates to 8.8 V at most
+#define FG_CURRENT_MAX_A 4.0f   // |current|: twice the MP2672A's 2 A maximum charge current
+#define FG_TEMP_MIN_C (-40.0f)  // The MAX17205's operating range
+#define FG_TEMP_MAX_C 85.0f
+
 #define FG_DISABLED_SOC_PCT 100.0f
 #define FG_DISABLED_PACK_V  8.4f
 #define FG_DISABLED_TEMP_C  20.0f
@@ -79,7 +89,7 @@ typedef struct {
     float pack_voltage; // total pack voltage, V
     float current_a;    // current, A (depends on FG_RSENSE_OHMS)
     float temp_c;       // temperature, degC
-    bool valid;         // false if any telemetry register could not be read
+    bool valid;         // false if any telemetry register could not be read, or a value is out of range
 } fg_reading_t;
 
 #if FG_MUX_ONLY_TEST
