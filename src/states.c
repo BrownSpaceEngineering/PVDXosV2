@@ -20,14 +20,12 @@
 
 // TRANSITIONS
 
-// these state transitions are just examples
-#define LOW_BATTERY_LEVEL 0.1                // absolutely made up
-#define RECOVERED_BATTERY_LEVEL 0.1          // absolutely made up
-#define REFLASH_INTERVAL_MS (60 * 60 * 1000) // 1 hour
+#define LOW_BATTERY_LEVEL 0.1
+#define RECOVERED_BATTERY_LEVEL 0.1
+#define REFLASH_INTERVAL_MS (1000 /* ms/sec */ * 60 /* sec/min */ * 60 /* min/hr */) // 1 hour
 #define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
-// #define FAKE_IDLE_PERIOD_MS 25000            // EXAMPLE ONLY: how long IDLE waits before the next FAKE_HEARTBEAT
-// #define FAKE_HEARTBEAT_PERIOD_MS 5000        // EXAMPLE ONLY: how long to stay in FAKE_HEARTBEAT
 #define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
+#define POWER_FORCE_HIGH_DURATION_MS ()
 
 // How long the state machine has been in its current state
 static TickType_t ticks_in_state(const input_t *const input) {
@@ -38,15 +36,6 @@ static TickType_t ticks_in_state(const input_t *const input) {
 static state_id_t unimplemented_next_state(const input_t *const input) {
     return STATE_IDLE;
 }
-
-// EXAMPLE ONLY, disabled: IDLE no longer goes to STATE_FAKE_HEARTBEAT.
-// Runs the heartbeat task for a while, then goes back to idle. The heartbeat task mocks the inputs that
-// nothing produces yet, so that IDLE goes on to a student picture or a perovskite sweep afterwards (see heartbeat_main.c)
-// static state_id_t fake_heartbeat_next_state(const input_t *const input) {
-//     if (ticks_in_state(input) >= pdMS_TO_TICKS(FAKE_HEARTBEAT_PERIOD_MS))
-//         return STATE_IDLE;
-//     return STATE_FAKE_HEARTBEAT;
-// }
 
 // Whether a TAKE_PHOTO override is due: its time has come, or UTC isn't known (then it's taken as soon as possible, see
 // picture_capture_on_enter())
