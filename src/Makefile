@@ -53,6 +53,17 @@ endif
 # file): POLARITY_AXIS=X|Y|Z (the coil the sequence drives), POLARITY_DUTY=0.5 (the ON steps' duty),
 # POLARITY_MODE=sensors (magnetometer and gyro, coils off) or gyro (gyro bias/noise run, coils off) instead of the coil
 # sequence.
+# `make dev MTQ=X|Y|Z` (implies ADCS_POLARITY_TEST=1) is the magnetorquer-only test, for an external magnetometer: no
+# sensor reads, just that coil at +POLARITY_DUTY for 15 s, then off for 15 s, repeated for the whole run.
+ifneq ($(MTQ),)
+    ifeq ($(filter X Y Z,$(MTQ)),)
+        $(error MTQ must be X, Y or Z)
+    endif
+    ifneq ($(POLARITY_AXIS)$(POLARITY_MODE),)
+        $(error MTQ can't be combined with POLARITY_AXIS or POLARITY_MODE)
+    endif
+    override ADCS_POLARITY_TEST := 1
+endif
 ifeq ($(ADCS_POLARITY_TEST),1)
     ifneq ($(filter release,$(MAKECMDGOALS)),)
         $(error ADCS_POLARITY_TEST can't be used for a release build)
@@ -67,6 +78,9 @@ ifeq ($(ADCS_POLARITY_TEST),1)
         endif
         CFLAGS += -DPOLARITY_AXIS=MTQ_$(POLARITY_AXIS)
     endif
+    ifneq ($(MTQ),)
+        CFLAGS += -DPOLARITY_MTQ_TOGGLE -DPOLARITY_AXIS=MTQ_$(MTQ)
+    endif
     ifneq ($(POLARITY_DUTY),)
         CFLAGS += -DPOLARITY_DUTY=$(POLARITY_DUTY)f
     endif
@@ -78,7 +92,7 @@ ifeq ($(ADCS_POLARITY_TEST),1)
         $(error POLARITY_MODE must be sensors, gyro or left out)
     endif
     # The options are part of the build type, so changing one rebuilds (object files don't depend on CFLAGS)
-    BUILD_TAGS += polarity_test $(strip polarity_$(POLARITY_MODE)_$(POLARITY_AXIS)_$(POLARITY_DUTY))
+    BUILD_TAGS += polarity_test $(strip polarity_$(POLARITY_MODE)_$(POLARITY_AXIS)_$(POLARITY_DUTY)_mtq$(MTQ))
 endif
 
 # `make dev NO_MRAM=1` (or `make test NO_MRAM=1`; from the top-level Makefile it also builds a bootloader that never

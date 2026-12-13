@@ -106,6 +106,9 @@ the ADCS control loop with the sensor/magnetorquer polarity test
 sequence, plain CSV (`MAG`, `GYR`, `MTQ`, ...) on RTT channel 1. Options:
 `POLARITY_AXIS=X|Y|Z`, `POLARITY_DUTY=0.5`, `POLARITY_MODE=sensors` (magnetometer
 and gyro, coils off) or `POLARITY_MODE=gyro` (bias/noise run, coils off).
+`MTQ=X|Y|Z` (implies `ADCS_POLARITY_TEST=1`; not with `POLARITY_AXIS`/`POLARITY_MODE`)
+is the magnetorquer test for an external magnetometer: no sensor reads, that coil at
++`POLARITY_DUTY` for 15 s, then off for 15 s, for the whole run (`MTQ`/`MTQNEXT` lines).
 
 For hardware flashing, start a J-Link GDB server configured for
 `ATSAMD51P20A`, SWD, and port 2331. For J-Link/GDB workflows:
