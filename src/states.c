@@ -22,10 +22,9 @@
 
 #define LOW_BATTERY_LEVEL 0.1
 #define RECOVERED_BATTERY_LEVEL 0.1
-#define REFLASH_INTERVAL_MS (1000 /* ms/sec */ * 60 /* sec/min */ * 60 /* min/hr */) // 1 hour
+#define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
 #define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
 #define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
-#define POWER_FORCE_HIGH_DURATION_MS ()
 
 // How long the state machine has been in its current state
 static TickType_t ticks_in_state(const input_t *const input) {
@@ -143,6 +142,22 @@ static state_id_t reflash_next_state(const input_t *const input) {
 // ENTRY ACTIONS
 // Run by the task manager after the new state's tasks have been enabled; see entry_action_t
 
+static void idle_on_enter(state_id_t previous_state, const input_t *const input) {
+    if (input->power_state_override == FORCE_HIGH) {
+        if (input->current_tick - input->last_power_override_tick >= pdMS_TO_TICKS(POWER_FORCE_HIGH_DURATION_MS)) {
+            static input_update_data_t enter_auto_power = {
+                .input_update_bitmask = INPUT_UPDATE_BIT(POWER_STATE_OVERRIDE_UPDATE),
+                .new_values = {.power_state_override = AUTO}
+            };
+            command_t cmd = get_state_input_update_command(&enter_auto_power);
+            const status_t status = enqueue_command(&cmd);
+            if (status != SUCCESS) {
+                warning("states: failed to enqueue power state override update (status %d)\n", status);
+            }
+        }
+    }
+}
+
 // Initialises the display, then puts the student picture on it. The display task runs its commands in
 // order, so the image is only drawn once initialisation has finished.
 static void picture_capture_on_enter(state_id_t previous_state, const input_t *const input) {
@@ -215,20 +230,24 @@ void init_states(void) {
     // The fuel gauge task runs in every state: it supplies battery_level, which LOW_POWER_IDLE needs to recover.
     for (state_id_t state = 0; state < NUM_STATES; state++) {
         mission_states[state] =
-            (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task}, .fetch_next_state = unimplemented_next_state};
+            (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task},
+                      .fetch_next_state = unimplemented_next_state};
     }
 
     // TODO: the thermistor task is a SENSOR task but no state lists it yet, so the state machine suspends it on entering
     // STATE_IDLE and it never runs (no heater control). Add p_thermistor_task to the states that need it.
     // CFDP only runs in the pass states: transactions only live as long as a pass anyway
-    mission_states[STATE_UHF_PASS] = (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
-                                               .fetch_next_state = uhf_pass_next_state};
+    mission_states[STATE_UHF_PASS] =
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
+                  .fetch_next_state = uhf_pass_next_state};
     mission_states[STATE_REFLASH] =
         (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task, p_reflash_task},
                   .fetch_next_state = reflash_next_state,
                   .on_enter = reflash_on_enter};
     mission_states[STATE_IDLE] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task}, .fetch_next_state = idle_next_state};
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task},
+                  .fetch_next_state = idle_next_state,
+                  .on_enter = idle_on_enter};
     mission_states[STATE_PEROVSKITE_CAPTURE] =
         (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_perovskite_task},
                   .fetch_next_state = perovskite_capture_next_state,
@@ -237,12 +256,10 @@ void init_states(void) {
         (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_display_task, p_camera_task},
                   .fetch_next_state = picture_capture_next_state,
                   .on_enter = picture_capture_on_enter};
-    mission_states[STATE_SBAND_PASS] = (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
-                                                 .fetch_next_state = sband_pass_next_state};
+    mission_states[STATE_SBAND_PASS] =
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
+                  .fetch_next_state = sband_pass_next_state};
     mission_states[STATE_LOW_POWER_IDLE] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task}, .fetch_next_state = low_power_idle_next_state};
-    // mission_states[STATE_FAKE_HEARTBEAT] =
-    //     (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task, p_heartbeat_task},
-    //               .fetch_next_state = fake_heartbeat_next_state};
-    // ... one line per state in state_id_t
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task},
+                  .fetch_next_state = low_power_idle_next_state};
 }
