@@ -37,7 +37,7 @@
 
 // Comment out to save perovskite sweeps to MRAM. While defined, the perovskite task only logs its readings over RTT
 // and never touches MRAM, so nothing it measures survives a reboot.
-#define PEROVSKITE_LOG_ONLY
+// #define PEROVSKITE_LOG_ONLY
 
 /* ---------- LOGGING CONSTANTS ---------- */
 
