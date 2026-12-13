@@ -10,6 +10,9 @@
 #include "rtos_start.h"
 #include "uhf_radio/uhf_radio_task.h"
 
+// cfdp_send_nak sends every tracked gap in one PDU, which cfdp_send refuses if it's larger than the radio payload
+_Static_assert(16 + 9 + 8 * CFDP_MAX_SEGMENT_REQUESTS <= RADIO_PAYLOAD_MAX_SIZE, "a full NAK buffer must fit in one radio payload");
+
 uint32_t next_seq_num(void) {
     static uint32_t counter = 0;
     return ++counter;
