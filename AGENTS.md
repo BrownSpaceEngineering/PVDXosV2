@@ -104,7 +104,8 @@ plant (`src/tasks/adcs/adcs_mock.c`) instead of its sensors and magnetorquers.
 the ADCS control loop with the sensor/magnetorquer polarity test
 (`src/tasks/adcs/adcs_polarity_test.c`): no `body()`, coils driven only by its
 sequence, plain CSV (`MAG`, `GYR`, `MTQ`, ...) on RTT channel 1. Options:
-`POLARITY_AXIS=X|Y|Z`, `POLARITY_DUTY=0.5`, `POLARITY_MODE=gyro` (bias/noise run).
+`POLARITY_AXIS=X|Y|Z`, `POLARITY_DUTY=0.5`, `POLARITY_MODE=sensors` (magnetometer
+and gyro, coils off) or `POLARITY_MODE=gyro` (bias/noise run, coils off).
 
 For hardware flashing, start a J-Link GDB server configured for
 `ATSAMD51P20A`, SWD, and port 2331. For J-Link/GDB workflows:

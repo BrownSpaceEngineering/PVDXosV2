@@ -51,7 +51,8 @@ endif
 # `make dev ADCS_POLARITY_TEST=1` replaces the ADCS control loop with the sensor / magnetorquer polarity test
 # (src/tasks/adcs/adcs_polarity_test.c), which prints CSV on the log channel. Never for flight. Options (defaults in that
 # file): POLARITY_AXIS=X|Y|Z (the coil the sequence drives), POLARITY_DUTY=0.5 (the ON steps' duty),
-# POLARITY_MODE=gyro (gyro bias/noise run, coils off, instead of the coil sequence).
+# POLARITY_MODE=sensors (magnetometer and gyro, coils off) or gyro (gyro bias/noise run, coils off) instead of the coil
+# sequence.
 ifeq ($(ADCS_POLARITY_TEST),1)
     ifneq ($(filter release,$(MAKECMDGOALS)),)
         $(error ADCS_POLARITY_TEST can't be used for a release build)
@@ -71,8 +72,10 @@ ifeq ($(ADCS_POLARITY_TEST),1)
     endif
     ifeq ($(POLARITY_MODE),gyro)
         CFLAGS += -DPOLARITY_GYRO_BIAS
+    else ifeq ($(POLARITY_MODE),sensors)
+        CFLAGS += -DPOLARITY_SENSORS_ONLY
     else ifneq ($(POLARITY_MODE),)
-        $(error POLARITY_MODE must be gyro or left out)
+        $(error POLARITY_MODE must be sensors, gyro or left out)
     endif
     # The options are part of the build type, so changing one rebuilds (object files don't depend on CFLAGS)
     BUILD_TAGS += polarity_test $(strip polarity_$(POLARITY_MODE)_$(POLARITY_AXIS)_$(POLARITY_DUTY))

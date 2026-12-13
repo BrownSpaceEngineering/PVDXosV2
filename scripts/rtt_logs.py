@@ -3,16 +3,41 @@ import pylink # pip install pylink-square
 import os
 import datetime
 import re
+import time
+
+
+def connect_jlink():
+    """Opens the J-Link over SWD (the board's interface) and starts RTT. Without SWD selected, the RTT control block is
+    not found and nothing is read."""
+    jlink = pylink.JLink()
+    jlink.open()
+    jlink.set_tif(pylink.enums.JLinkInterfaces.SWD)
+    jlink.set_speed(4000)
+    jlink.connect(chip_name='ATSAMD51P20A')
+    jlink.rtt_start()
+    # The control block is found a moment after rtt_start()
+    while True:
+        try:
+            jlink.rtt_get_num_up_buffers()
+            return jlink
+        except pylink.errors.JLinkRTTException:
+            time.sleep(0.5)
+
+
+def read_channel(jlink, channel, size):
+    """rtt_read() that gives nothing, rather than raising, while RTT is not ready or the board is resetting."""
+    try:
+        return jlink.rtt_read(channel, size)
+    except pylink.errors.JLinkRTTException:
+        time.sleep(0.5)
+        return []
 
 
 def open_rtt_channels(logfile = None):
-    jlink = pylink.JLink()
-    jlink.open()
-    jlink.connect(chip_name='ATSAMD51P20A')
-    jlink.rtt_start()
+    jlink = connect_jlink()
 
     while True:
-        buf1 = jlink.rtt_read(1, 2048)
+        buf1 = read_channel(jlink, 1, 2048)
 
         if buf1:
             text1 = bytes(buf1).decode('ascii', errors='replace')
@@ -24,10 +49,7 @@ def open_rtt_channels(logfile = None):
 
 def open_rtt_channels_arducam_debug(logfile = None):
     """Same as open_rtt_channels but reads image bytes from RTT channel 2"""
-    jlink = pylink.JLink()
-    jlink.open()
-    jlink.connect(chip_name='ATSAMD51P20A')
-    jlink.rtt_start()
+    jlink = connect_jlink()
 
     receiving = False
     expected_len = 0
@@ -36,7 +58,7 @@ def open_rtt_channels_arducam_debug(logfile = None):
 
     while True:
         # Read logs (channel 1)
-        buf1 = jlink.rtt_read(1, 4096)
+        buf1 = read_channel(jlink, 1, 4096)
         if buf1:
             text1 = bytes(buf1).decode('ascii', errors='replace')
             print(text1, end="")
@@ -66,7 +88,7 @@ def open_rtt_channels_arducam_debug(logfile = None):
 
         # If we’re receiving, drain channel 2 (binary)
         if receiving and img_file is not None:
-            buf2 = jlink.rtt_read(2, 8192)
+            buf2 = read_channel(jlink, 2, 8192)
             if buf2:
                 img_file.write(bytes(buf2))
                 received += len(buf2)

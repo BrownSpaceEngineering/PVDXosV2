@@ -16,6 +16,9 @@
  * As in flight, the coils are held off in STATE_LOW_POWER_IDLE: the step column reads LOWPOWER and the duties 0 until
  * it ends (the sequence keeps its timing meanwhile, and its current step is applied again when it does).
  *
+ * Sensors-only mode (POLARITY_SENSORS_ONLY): the coils stay off and only the MAG, GYR, MAGAVG and GYRAVG lines above are
+ * printed, at the same rates, forever. For the magnetometer and gyro tests, where the satellite is turned by hand.
+ *
  * Gyro bias/noise mode (POLARITY_GYRO_BIAS): the coils stay off and only GYR lines are printed, every
  * POLARITY_GYRO_SAMPLE_MS (10 Hz) for POLARITY_GYRO_DURATION_S, then a "# done" line.
  *
@@ -65,6 +68,13 @@
 // Uncomment for the gyro bias/noise test instead of the coil sequence (or build with POLARITY_MODE=gyro)
 // #define POLARITY_GYRO_BIAS
 
+// Uncomment to print the magnetometer and gyro with the coils always off (or build with POLARITY_MODE=sensors)
+// #define POLARITY_SENSORS_ONLY
+
+    #if defined(POLARITY_GYRO_BIAS) && defined(POLARITY_SENSORS_ONLY)
+        #error "POLARITY_GYRO_BIAS and POLARITY_SENSORS_ONLY can't be combined"
+    #endif
+
     // The coil the sequence drives: MTQ_X, MTQ_Y or MTQ_Z. Re-aim the satellite between axes.
     #ifndef POLARITY_AXIS
         #define POLARITY_AXIS MTQ_X
@@ -76,7 +86,7 @@
         #define POLARITY_DUTY 0.5f
     #endif
 
-    #define POLARITY_SAMPLE_MS 200u // coil sequence sample period (5 Hz)
+    #define POLARITY_SAMPLE_MS 200u // coil sequence and sensors-only sample period (5 Hz)
     #define POLARITY_AVG_MS 1000u   // MAGAVG / GYRAVG window
     #define POLARITY_OFF_S 10u
     #define POLARITY_ON_S 5u
@@ -275,6 +285,34 @@ static void sample_gyro(float *const columns) {
     columns[6] = reading.Temp;
 }
 
+    #ifndef POLARITY_GYRO_BIAS
+
+static void send_sensor_headers(void) {
+    send_text("#MAG,t_ms,u8_uT,u9_uT,u10_uT,bx_uT,by_uT,bz_uT,norm_uT");
+    send_text("#GYR,t_ms,gx_dps,gy_dps,gz_dps,wx_dps,wy_dps,wz_dps,temp_C");
+    send_text("#MAGAVG and GYRAVG: the same columns, averaged over the last 1 s");
+}
+
+// Reads both sensors and prints MAG and GYR, plus MAGAVG and GYRAVG when the sample completes an averaging window.
+// `sample_number` counts from 1.
+static void sample_and_send(const uint32_t t_ms, const uint32_t sample_number, average_t *const mag_avg, average_t *const gyro_avg) {
+    float mag[NUM_COLUMNS];
+    float gyro[NUM_COLUMNS];
+    sample_mag(mag);
+    sample_gyro(gyro);
+    send_columns("MAG", t_ms, mag, MAG_DECIMALS, MAG_DECIMALS);
+    send_columns("GYR", t_ms, gyro, GYRO_DECIMALS, TEMP_DECIMALS);
+    average_add(mag_avg, mag);
+    average_add(gyro_avg, gyro);
+
+    if (sample_number % POLARITY_AVG_SAMPLES == 0) {
+        average_send("MAGAVG", t_ms, mag_avg, MAG_DECIMALS, MAG_DECIMALS);
+        average_send("GYRAVG", t_ms, gyro_avg, GYRO_DECIMALS, TEMP_DECIMALS);
+    }
+}
+
+    #endif // POLARITY_GYRO_BIAS
+
 /* ---------- TASK UPKEEP ---------- */
 
 // What the control loop does every step besides control: sensor rechecks, the command queue and the watchdog
@@ -313,7 +351,7 @@ static void delay_until(TickType_t *const next_wake, const uint32_t period_ms) {
 
 /* ---------- COIL SEQUENCE ---------- */
 
-    #ifndef POLARITY_GYRO_BIAS
+    #if !defined(POLARITY_GYRO_BIAS) && !defined(POLARITY_SENSORS_ONLY)
 
 typedef struct {
     const char *name;
@@ -365,9 +403,7 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
     line_str(&line, "), sample ms");
     line_u32(&line, POLARITY_SAMPLE_MS);
     line_send(&line);
-    send_text("#MAG,t_ms,u8_uT,u9_uT,u10_uT,bx_uT,by_uT,bz_uT,norm_uT");
-    send_text("#GYR,t_ms,gx_dps,gy_dps,gz_dps,wx_dps,wy_dps,wz_dps,temp_C");
-    send_text("#MAGAVG and GYRAVG: the same columns, averaged over the last 1 s");
+    send_sensor_headers();
     send_text("#MTQ,t_ms,step,duty_x,duty_y,duty_z");
     send_text("#MTQNEXT,t_ms,step,seconds");
 
@@ -393,21 +429,9 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
             apply_step(&COIL_STEPS[step_index], low_power);
         }
 
-        float mag[NUM_COLUMNS];
-        float gyro[NUM_COLUMNS];
         const uint32_t t_ms = now_ms();
-        sample_mag(mag);
-        sample_gyro(gyro);
-        send_columns("MAG", t_ms, mag, MAG_DECIMALS, MAG_DECIMALS);
-        send_columns("GYR", t_ms, gyro, GYRO_DECIMALS, TEMP_DECIMALS);
-        average_add(&mag_avg, mag);
-        average_add(&gyro_avg, gyro);
-
         step_samples++;
-        if (step_samples % POLARITY_AVG_SAMPLES == 0) {
-            average_send("MAGAVG", t_ms, &mag_avg, MAG_DECIMALS, MAG_DECIMALS);
-            average_send("GYRAVG", t_ms, &gyro_avg, GYRO_DECIMALS, TEMP_DECIMALS);
-        }
+        sample_and_send(t_ms, step_samples, &mag_avg, &gyro_avg);
 
         // Count down to the next step if it turns a coil on
         const size_t next_index = (step_index + 1) % NUM_COIL_STEPS;
@@ -431,7 +455,36 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
     }
 }
 
-    #endif // POLARITY_GYRO_BIAS
+    #endif // !POLARITY_GYRO_BIAS && !POLARITY_SENSORS_ONLY
+
+/* ---------- SENSORS ONLY ---------- */
+
+    #ifdef POLARITY_SENSORS_ONLY
+
+// The coils stay off: adcs_polarity_test_run() stopped them and nothing here drives them
+static void run_sensors_only(pvdx_task_t *const current_task, command_t *const cmd_checkin) {
+    line_t line = {.len = 0};
+    line_str(&line, "# ADCS polarity test: sensors only, coils off, sample ms");
+    line_u32(&line, POLARITY_SAMPLE_MS);
+    line_send(&line);
+    send_sensor_headers();
+
+    average_t mag_avg;
+    average_t gyro_avg;
+    memset(&mag_avg, 0, sizeof(mag_avg));
+    memset(&gyro_avg, 0, sizeof(gyro_avg));
+
+    uint32_t window_samples = 0;
+    TickType_t next_wake = xTaskGetTickCount();
+    while (true) {
+        service(current_task, cmd_checkin);
+        window_samples = window_samples % POLARITY_AVG_SAMPLES + 1;
+        sample_and_send(now_ms(), window_samples, &mag_avg, &gyro_avg);
+        delay_until(&next_wake, POLARITY_SAMPLE_MS);
+    }
+}
+
+    #endif // POLARITY_SENSORS_ONLY
 
 /* ---------- GYRO BIAS / NOISE ---------- */
 
@@ -478,7 +531,11 @@ void adcs_polarity_test_run(pvdx_task_t *const current_task) {
     // The as-built maps (sensor_frames.h), which the test checks; body() never runs, so nothing else changes them
     sensor_maps_reset();
 
+    #if defined(POLARITY_GYRO_BIAS) || defined(POLARITY_SENSORS_ONLY)
+    warning("adcs: ADCS_POLARITY_TEST build: no ADCS control, the coils stay off\n");
+    #else
     warning("adcs: ADCS_POLARITY_TEST build: no ADCS control, the coils are driven only by the polarity test\n");
+    #endif
     #if POLARITY_QUIET_OTHER_LOGS
     set_log_level(WARNING);
     #endif
@@ -486,6 +543,8 @@ void adcs_polarity_test_run(pvdx_task_t *const current_task) {
     command_t cmd_checkin = get_watchdog_checkin_command(current_task);
     #ifdef POLARITY_GYRO_BIAS
     run_gyro_bias(current_task, &cmd_checkin);
+    #elif defined(POLARITY_SENSORS_ONLY)
+    run_sensors_only(current_task, &cmd_checkin);
     #else
     run_coil_sequence(current_task, &cmd_checkin);
     #endif
