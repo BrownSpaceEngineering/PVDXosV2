@@ -64,6 +64,12 @@ ifneq ($(MTQ),)
     endif
     override ADCS_POLARITY_TEST := 1
 endif
+# READ_MAG=1 (only with MTQ=) also reads the built-in magnetometer: MAG / MAGAVG lines, as in the coil sequence
+ifeq ($(READ_MAG),1)
+    ifeq ($(MTQ),)
+        $(error READ_MAG=1 only goes with MTQ=X|Y|Z)
+    endif
+endif
 ifeq ($(ADCS_POLARITY_TEST),1)
     ifneq ($(filter release,$(MAKECMDGOALS)),)
         $(error ADCS_POLARITY_TEST can't be used for a release build)
@@ -80,6 +86,9 @@ ifeq ($(ADCS_POLARITY_TEST),1)
     endif
     ifneq ($(MTQ),)
         CFLAGS += -DPOLARITY_MTQ_TOGGLE -DPOLARITY_AXIS=MTQ_$(MTQ)
+        ifeq ($(READ_MAG),1)
+            CFLAGS += -DPOLARITY_MTQ_READ_MAG
+        endif
     endif
     ifneq ($(POLARITY_DUTY),)
         CFLAGS += -DPOLARITY_DUTY=$(POLARITY_DUTY)f
@@ -92,7 +101,7 @@ ifeq ($(ADCS_POLARITY_TEST),1)
         $(error POLARITY_MODE must be sensors, gyro or left out)
     endif
     # The options are part of the build type, so changing one rebuilds (object files don't depend on CFLAGS)
-    BUILD_TAGS += polarity_test $(strip polarity_$(POLARITY_MODE)_$(POLARITY_AXIS)_$(POLARITY_DUTY)_mtq$(MTQ))
+    BUILD_TAGS += polarity_test $(strip polarity_$(POLARITY_MODE)_$(POLARITY_AXIS)_$(POLARITY_DUTY)_mtq$(MTQ)_readmag$(READ_MAG))
 endif
 
 # `make dev NO_MRAM=1` (or `make test NO_MRAM=1`; from the top-level Makefile it also builds a bootloader that never

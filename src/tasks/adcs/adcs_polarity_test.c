@@ -22,6 +22,8 @@
  * Magnetorquer toggle mode (POLARITY_MTQ_TOGGLE, built with `make dev MTQ=X|Y|Z`): for an external magnetometer. No
  * sensor is read; POLARITY_AXIS is driven at +POLARITY_DUTY for POLARITY_MTQ_TOGGLE_S (15 s), then off for as long,
  * repeated for the whole run. Only the MTQ line (ON or OFF) at each change and the MTQNEXT countdown before it print.
+ * With POLARITY_MTQ_READ_MAG (`READ_MAG=1`) the built-in magnetometer is read too: MAG every sample and MAGAVG every
+ * second, as in the coil sequence (the gyro is still not read).
  *
  * Gyro bias/noise mode (POLARITY_GYRO_BIAS): the coils stay off and only GYR lines are printed, every
  * POLARITY_GYRO_SAMPLE_MS (10 Hz) for POLARITY_GYRO_DURATION_S, then a "# done" line.
@@ -84,6 +86,16 @@
     #if !defined(POLARITY_GYRO_BIAS) && !defined(POLARITY_SENSORS_ONLY) && !defined(POLARITY_MTQ_TOGGLE)
         #define POLARITY_COIL_SEQUENCE
     #endif
+    #if defined(POLARITY_MTQ_READ_MAG) && !defined(POLARITY_MTQ_TOGGLE)
+        #error "POLARITY_MTQ_READ_MAG (READ_MAG=1) only goes with POLARITY_MTQ_TOGGLE (MTQ=X|Y|Z)"
+    #endif
+    // Which sensors this build reads
+    #if defined(POLARITY_COIL_SEQUENCE) || defined(POLARITY_SENSORS_ONLY) || defined(POLARITY_MTQ_READ_MAG)
+        #define POLARITY_READS_MAG
+    #endif
+    #ifndef POLARITY_MTQ_TOGGLE
+        #define POLARITY_READS_GYRO
+    #endif
 
     // The coil the sequence drives: MTQ_X, MTQ_Y or MTQ_Z. Re-aim the satellite between axes.
     #ifndef POLARITY_AXIS
@@ -120,6 +132,7 @@ _Static_assert(POLARITY_AVG_MS % POLARITY_SAMPLE_MS == 0, "POLARITY_SAMPLE_MS mu
 _Static_assert((POLARITY_OFF_S * 1000u) % POLARITY_AVG_MS == 0 && (POLARITY_ON_S * 1000u) % POLARITY_AVG_MS == 0,
                "each step must be a whole number of averaging windows");
 _Static_assert(POLARITY_WARN_S < POLARITY_OFF_S, "the countdown must fit in the OFF step");
+_Static_assert((POLARITY_MTQ_TOGGLE_S * 1000u) % POLARITY_AVG_MS == 0, "each toggle step must be whole averaging windows");
 _Static_assert(POLARITY_WARN_S < POLARITY_MTQ_TOGGLE_S, "the countdown must fit in a toggle step");
 // At build time, not run time: a fatal() here would reboot into the same image and fail again, forever
 _Static_assert(POLARITY_DUTY > 0.0f && POLARITY_DUTY <= 1.0f, "POLARITY_DUTY must be in (0, 1]");
@@ -216,7 +229,7 @@ static void send_text(const char *const text) {
     #define GYRO_DECIMALS 6 // deg/s (the 20-bit LSB is 1/1600 = 0.000625)
     #define TEMP_DECIMALS 2 // deg C
 
-    #ifndef POLARITY_MTQ_TOGGLE
+    #if defined(POLARITY_READS_MAG) || defined(POLARITY_READS_GYRO)
 static void send_columns(const char *const tag, const uint32_t t_ms, const float *const columns, const unsigned decimals,
                          const unsigned last_decimals) {
     line_t line;
@@ -226,8 +239,9 @@ static void send_columns(const char *const tag, const uint32_t t_ms, const float
     }
     line_send(&line);
 }
+    #endif // POLARITY_READS_MAG || POLARITY_READS_GYRO
 
-    #if defined(POLARITY_COIL_SEQUENCE) || defined(POLARITY_SENSORS_ONLY)
+    #ifdef POLARITY_READS_MAG
 typedef struct {
     float sum[NUM_COLUMNS];
     uint32_t count[NUM_COLUMNS];
@@ -275,7 +289,9 @@ static void sample_mag(float *const columns) {
     columns[6] = sqrtf(sensor[0] * sensor[0] + sensor[1] * sensor[1] + sensor[2] * sensor[2]);
 }
 
-    #endif // POLARITY_COIL_SEQUENCE || POLARITY_SENSORS_ONLY
+    #endif // POLARITY_READS_MAG
+
+    #ifdef POLARITY_READS_GYRO
 
 // GYR columns: gx, gy, gz, wx, wy, wz (deg/s), temp (deg C)
 static void sample_gyro(float *const columns) {
@@ -298,7 +314,7 @@ static void sample_gyro(float *const columns) {
     columns[6] = reading.Temp;
 }
 
-    #endif // !POLARITY_MTQ_TOGGLE
+    #endif // POLARITY_READS_GYRO
 
     #if defined(POLARITY_COIL_SEQUENCE) || defined(POLARITY_SENSORS_ONLY)
 
@@ -422,7 +438,15 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
     line_u32(&line, POLARITY_MTQ_TOGGLE_S);
     line_u32(&line, POLARITY_MTQ_TOGGLE_S);
     line_str(&line, "), starting ON");
+            #ifdef POLARITY_MTQ_READ_MAG
+    line_str(&line, ", built-in magnetometer every ms");
+    line_u32(&line, POLARITY_SAMPLE_MS);
+            #endif
     line_send(&line);
+            #ifdef POLARITY_MTQ_READ_MAG
+    send_text("#MAG,t_ms,u8_uT,u9_uT,u10_uT,bx_uT,by_uT,bz_uT,norm_uT");
+    send_text("#MAGAVG: the same columns, averaged over the last 1 s");
+            #endif
         #else
     line_str(&line, "# ADCS polarity test: coil sequence on axis ");
     line_char(&line, AXIS_NAMES[POLARITY_AXIS]);
@@ -441,10 +465,12 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
     send_text("#MTQ,t_ms,step,duty_x,duty_y,duty_z");
     send_text("#MTQNEXT,t_ms,step,seconds");
 
-        #ifdef POLARITY_COIL_SEQUENCE
+        #ifdef POLARITY_READS_MAG
     average_t mag_avg;
-    average_t gyro_avg;
     memset(&mag_avg, 0, sizeof(mag_avg));
+        #endif
+        #ifdef POLARITY_COIL_SEQUENCE
+    average_t gyro_avg;
     memset(&gyro_avg, 0, sizeof(gyro_avg));
         #endif
 
@@ -469,6 +495,15 @@ static void run_coil_sequence(pvdx_task_t *const current_task, command_t *const 
         step_samples++;
         #ifdef POLARITY_COIL_SEQUENCE
         sample_and_send(t_ms, step_samples, &mag_avg, &gyro_avg);
+        #elif defined(POLARITY_MTQ_READ_MAG)
+        // Built-in magnetometer only (steps are whole seconds, so averaging windows never straddle a change)
+        float mag[NUM_COLUMNS];
+        sample_mag(mag);
+        send_columns("MAG", t_ms, mag, MAG_DECIMALS, MAG_DECIMALS);
+        average_add(&mag_avg, mag);
+        if (step_samples % POLARITY_AVG_SAMPLES == 0) {
+            average_send("MAGAVG", t_ms, &mag_avg, MAG_DECIMALS, MAG_DECIMALS);
+        }
         #endif
 
         // Count down to the next step if it turns a coil on (in the toggle test, to every change)
