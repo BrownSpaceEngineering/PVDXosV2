@@ -74,6 +74,7 @@ typedef struct {
     uint16_t len;
     uint16_t apid;                        // SPP APID of the packet, see CCSDS_APID_* in ccsds.h
     uint8_t vcid;                         // USLP virtual channel the packet is sent or was received on, see radio_routing.h
+    uint32_t pass;                        // Downlink only: the pass it belongs to. Dropped if that pass has ended
     uint8_t data[RADIO_PAYLOAD_MAX_SIZE]; // SPP user data field, e.g. one CFDP PDU
 } radio_queue_item_t;
 

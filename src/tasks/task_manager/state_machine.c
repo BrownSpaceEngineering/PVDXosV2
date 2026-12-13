@@ -158,6 +158,10 @@ static void copy_input(input_update_t update, const input_t *const p_new_values)
             break;
         case POWER_STATE_OVERRIDE_UPDATE:
             inputs.power_state_override = p_new_values->power_state_override;
+            inputs.last_power_override_tick = xTaskGetTickCount();
+            break;
+        case LAST_POWER_OVERRIDE_TICK_UPDATE:
+            inputs.last_power_override_tick = p_new_values->last_power_override_tick;
             break;
         case NUM_INPUT_UPDATE_OPTIONS:
             // Not an input; listed so that the switch covers the whole enum

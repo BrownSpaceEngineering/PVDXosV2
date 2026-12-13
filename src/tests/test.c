@@ -25,6 +25,7 @@
 #include "states.h"
 #include "telemetry/telemetry.h"
 #include "tests/test_pusp.h"
+#include "tests/test_sband.h"
 
 // test.c is compiled in every build, but the tests use hooks (test_mem, uslp_test_last_frame) that only unit test builds
 // have. Which tests run is chosen in tests_run(); the linker drops the rest.
@@ -80,6 +81,9 @@ void tests_run(void) {
     #endif
     #ifdef TEST_STATES
     test_states_power();
+    #endif
+    #ifdef TEST_SBAND
+    test_sband();
     #endif
     test_log("test results: %d/%d passed", tests_passed, tests_total);
 }
