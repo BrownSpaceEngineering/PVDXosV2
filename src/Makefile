@@ -15,6 +15,11 @@ EXCLUDE_PATHS := $(PVDXOS_DIR)/src/libraries/adcs \
 				 $(PVDXOS_DIR)/src/linalg/LinearAlgebra/kf.c \
 				 $(PVDXOS_DIR)/src/tests/test_linalg.c \
 
+# The tests are only compiled into `make test` builds: dev, release and every other build leave src/tests out entirely
+ifeq ($(filter test,$(MAKECMDGOALS)),)
+    EXCLUDE_PATHS += $(PVDXOS_DIR)/src/tests
+endif
+
 # generate flags to pass to find to exclude paths from above
 EXCLUDE_FLAGS := $(foreach dir,$(EXCLUDE_PATHS),-not -path "$(dir)/*")
 
