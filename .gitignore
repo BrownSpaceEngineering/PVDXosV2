@@ -55,6 +55,7 @@ compile_commands.json
 
 # scratch
 scratch/
+scenarios/
 
 # Bootloader build artifacts (the ASF Makefile there is tracked) and generated linker scripts
 bootloader/ASF/gcc/*
@@ -68,3 +69,6 @@ bootloader/src/stage1_flash.ld
 
 # Python bytecode from scripts/
 __pycache__/
+
+# generated per run by adcs-c tools/pvdxos/board_run.py
+src/tasks/adcs/adcs_mock_args.h

@@ -1,5 +1,7 @@
 #include "uplink_commands.h"
 
+#include <string.h>
+
 #include "cfdp_task.h"
 #include "cfdp_utils.h"
 #include "drivers/mram/mram_map.h"
@@ -8,6 +10,7 @@
 #include "logging.h"
 #include "state_machine.h"
 #include "task_list.h"
+#include "tasks/adcs/adcs_task.h"
 #include "tasks/display/display_task.h"
 #include "tasks/perovskite/perovskite_task.h"
 #include "tasks/uhf_radio/uhf_radio_task.h"
@@ -86,12 +89,6 @@ static void uplink_send_iv_curve(void) {
     }
 }
 
-_Static_assert(UPLINK_MRAM_KEPLER_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(float) * UPLINK_KEPLER_COEFFICIENTS <=
-                   UPLINK_MRAM_ADCS_PARAMS_OFFSET,
-               "Kepler record overlaps the ADCS parameters record");
-_Static_assert(UPLINK_MRAM_ADCS_PARAMS_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(uplink_adcs_parameters_t) <= MRAM_ADCS_UPLINK_SIZE,
-               "ADCS parameters record must fit MRAM_REGION_ADCS_UPLINK");
-
 // Sends a command whose data fits in the command itself, so it doesn't hold the uplink buffer
 static void uplink_send_direct(command_t cmd) {
     status_t status = enqueue_command(&cmd);
@@ -100,13 +97,15 @@ static void uplink_send_direct(command_t cmd) {
     }
 }
 
-// Saves command data too big for a command_t to MRAM_REGION_ADCS_UPLINK, then tells ADCS with `op` to read it
-static void uplink_save_for_adcs(operation_t op, uint32_t offset, const void *data, uint32_t size) {
-    if (!mram_record_save(MRAM_REGION_ADCS_UPLINK, offset, data, size)) {
-        warning("uplink: failed to save %lu bytes of ADCS data to MRAM offset 0x%lx\n", size, offset);
-        return;
-    }
-    uplink_send_direct((command_t){.target = p_adcs_task, .operation = op, .data_type = CMD_DATA_NONE, .result = PROCESSING});
+_Static_assert(UPLINK_ADCS_CONFIG_SIZE <= sizeof(((command_data_t *)0)->adcs_uplink), "SET_ADCS_CONFIG data must fit a command");
+_Static_assert(UPLINK_ADCS_OVERRIDE_SIZE <= sizeof(((command_data_t *)0)->adcs_uplink), "ADCS_OVERRIDE data must fit a command");
+
+// Sends an ADCS command with a copy of its uplinked data (small enough to fit in the command), which the ADCS task
+// decodes with uplink_decode_adcs_config() / uplink_decode_adcs_override()
+static void uplink_send_adcs_bytes(operation_t op, const uplink_parsed_cmd_t *parsed) {
+    command_t cmd = {.target = p_adcs_task, .operation = op, .data_type = CMD_DATA_ADCS_UPLINK, .result = PROCESSING};
+    memcpy(cmd.data.adcs_uplink, parsed->data, parsed->data_size);
+    uplink_send_direct(cmd);
 }
 
 void uplink_commands_dispatch(const uint8_t *data, size_t n) {
@@ -133,27 +132,33 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n) {
                 uplink_send_photo(parsed->args.photo_count);
                 break;
             case SET_KEPLER_COEFF:
-                uplink_save_for_adcs(OPERATION_SET_KEPLER_COEFF, UPLINK_MRAM_KEPLER_OFFSET, parsed->args.kepler_coefficients,
-                                     sizeof(parsed->args.kepler_coefficients));
+                // ADCS propagates a TLE with SGP4 and has no use for Kepler coefficients: nothing runs this
+                info("uplink: SET_KEPLER_COEFF ignored, ADCS takes a TLE (ADCS_UPDATE_PARAMS)\n");
                 break;
             case SET_UNIX_TIME:
-                uplink_send_direct((command_t){.target = p_adcs_task,
-                                               .operation = OPERATION_ADCS_SET_UTC,
-                                               .data = {.unix_time = parsed->args.unix_time},
-                                               .data_type = CMD_DATA_UNIX_TIME,
-                                               .result = PROCESSING});
+                // Ground time: ADCS trusts the clock once it's set this way (see OPERATION_ADCS_SET_UTC)
+                uplink_send_direct(get_adcs_set_utc_command(parsed->args.unix_time));
                 break;
             case SET_ADCS_OP_MODE:
-                uplink_send_direct((command_t){.target = p_adcs_task,
-                                               .operation = (parsed->args.adcs_op_mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY)
-                                                   ? OPERATION_ADCS_DETUMBLE_ONLY
-                                                   : OPERATION_ADCS_DO_POINT,
-                                               .data_type = CMD_DATA_NONE,
-                                               .result = PROCESSING});
+                uplink_send_direct(parsed->args.adcs_op_mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY ? get_adcs_detumble_only_command()
+                                                                                              : get_adcs_do_point_command());
                 break;
-            case ADCS_UPDATE_PARAMS:
-                uplink_save_for_adcs(OPERATION_ADCS_UPDATE_PARAMS, UPLINK_MRAM_ADCS_PARAMS_OFFSET, &parsed->args.adcs_parameters,
-                                     sizeof(parsed->args.adcs_parameters));
+            case ADCS_UPDATE_PARAMS: {
+                // A TLE doesn't fit in a command: it waits in the ADCS task, which checks it with offer_tle() and saves
+                // it to MRAM only once accepted
+                adcs_tle_t tle;
+                adcs_tle_from_uplink(&parsed->args.adcs_parameters, &tle);
+                const status_t status = adcs_uplink_tle(&tle);
+                if (status != SUCCESS) {
+                    warning("uplink: ADCS_UPDATE_PARAMS not sent (status %d)\n", status);
+                }
+                break;
+            }
+            case SET_ADCS_CONFIG:
+                uplink_send_adcs_bytes(OPERATION_ADCS_SET_CONFIG, parsed);
+                break;
+            case ADCS_OVERRIDE:
+                uplink_send_adcs_bytes(OPERATION_ADCS_OVERRIDE, parsed);
                 break;
 
             /* ---- Kept until the pass ends ---- */

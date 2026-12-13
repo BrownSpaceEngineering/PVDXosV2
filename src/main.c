@@ -336,7 +336,7 @@ static void log_boot_record(void) {
     record->magic = 0u;
 }
 
-int main(void) {
+void pvdx_main(void) {
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
     /* Initializes MCU, drivers and middleware */
@@ -345,6 +345,9 @@ int main(void) {
     gpio_set_pin_level(LED_ORANGE1, false);
     gpio_set_pin_level(LED_ORANGE2, false);
     gpio_set_pin_level(LED_RED, false);
+    // Hold the OLED in reset so a warm reboot blanks it; Atmel Start drives DISPLAY_RST high.
+    // OPERATION_DISPLAY_INIT (init_display_hardware) pulses RST to bring it back.
+    RST_LOW();
     PVDX_init();
     // info_impl(RTT_CTRL_RESET RTT_CTRL_CLEAR); // Reset the terminal
     info("--- Atmel & Hardware Initialization Complete ---\n");
@@ -466,6 +469,9 @@ int main(void) {
 
     log_boot_record();
 
+    // Before the tests, which exercise the USLP transmit path and its mutex
+    ccsds_init();
+
 /* -------------------------------------- TESTS ---------------------------------------------- */
 #ifdef UNITTEST
     tests_run();
@@ -488,8 +494,6 @@ int main(void) {
     wait_minutes_before(POST_BURN_STEP_MINUTES, "UHF beacons");
     burn_uhf_beacon();
 #endif
-
-    ccsds_init();
 
     // Initialize a mutex wrapping the shared PVDX task list struct
     task_list_mutex = xSemaphoreCreateMutexStatic(&task_list_mutex_buffer);
@@ -537,4 +541,10 @@ int main(void) {
     // Start the scheduler
     vTaskStartScheduler();
     fatal("vTaskStartScheduler Returned! -- Should never happen!\n");
+}
+
+// Thin wrapper so debuggers can break on pvdx_main without matching every bootloader's main().
+int main(void) {
+    pvdx_main();
+    return 0;
 }

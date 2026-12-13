@@ -79,7 +79,9 @@ uhf_state_t uhf_step(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
         dispatch_pusp_immediate_cmd(rx->notifs);
     }
 
-    if (!uhf_tx_is_enabled() && ctx->state != LISTEN) {
+    // A receive-only pass sends nothing, so it carries on with transmit disabled
+    const bool rx_only_link = ctx->rx_only_pass && ctx->state == ESTABLISH_RECV;
+    if (!uhf_tx_is_enabled() && ctx->state != LISTEN && !rx_only_link) {
         // BEACON and ESTABLISH_SEND keep the radio in TXPREP; every other state is already in RX. The frame that got us
         // here belonged to the link being dropped, so LISTEN's handler doesn't see it
         if (ctx->state == BEACON || ctx->state == ESTABLISH_SEND) {
@@ -123,7 +125,14 @@ uhf_state_t uhf_retry(uhf_ctx_t *ctx, pusp_directive_t dir) {
 
 uhf_state_t uhf_link_check(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
     if (uhf_rx_is_pusp(rx, SYN)) {
-        const bool sband = uhf_rx_sband_pass(rx);
+        const bool rx_only = uhf_rx_rx_only_pass(rx);
+        if (!rx_only && !uhf_tx_is_enabled()) {
+            // Only a receive-only pass stays up with transmit disabled, and a normal link would need a SYN_ACK
+            info("Radio: ignoring SYN in %s, transmit disabled\n", uhf_state_names[ctx->state]);
+            return ctx->state;
+        }
+        const bool sband = uhf_rx_sband_pass(rx) && !rx_only;
+        ctx->rx_only_pass = rx_only;
         if (sband != ctx->sband_pass) {
             info("Radio: SYN in %s changes the pass to %s, starting a new pass\n", uhf_state_names[ctx->state],
                  sband ? "UHF + S-band" : "UHF");
@@ -132,6 +141,10 @@ uhf_state_t uhf_link_check(uhf_ctx_t *ctx, const uhf_rx_t *rx) {
             uhf_set_pass(ctx, true);
         } else {
             info("Radio: SYN in %s, the ground restarted the link\n", uhf_state_names[ctx->state]);
+        }
+        if (rx_only) {
+            info("Radio: receive-only pass, no SYN_ACK\n");
+            return ESTABLISH_RECV;
         }
         uhf_transmit_pusp(SYN_ACK);
         if (ctx->state == SYN_RECV) {

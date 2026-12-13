@@ -148,24 +148,33 @@ static void serialize_adcs(tel_writer_t *w, const tel_adcs_data_t *adcs) {
     put_uint8(w, adcs->flags);
     put_uint16(w, adcs->filter_resets);
     put_uint32(w, adcs->tle_epoch_unix_time);
-
-    const tel_adcs_rejects_t *rejects = &adcs->rejects;
-    put_uint16(w, rejects->gyro_stuck);
-    put_uint16(w, rejects->gyro_spike);
-    put_uint16(w, rejects->mag_stuck);
-    put_uint16(w, rejects->mag_norm);
-    put_uint16(w, rejects->mag_nan);
-    put_uint16(w, rejects->innovation_gated);
-    put_uint16(w, rejects->null_ptr);
-    put_uint16(w, rejects->bad_dt);
-    put_uint16(w, rejects->pd_rejects_total);
-    put_bytes(w, rejects->pd_failing_mask, sizeof(rejects->pd_failing_mask));
-    put_uint8(w, rejects->tle_accepted);
-    put_uint8(w, rejects->tle_rejected);
-    put_uint8(w, rejects->tle_last_reject);
-    put_uint16(w, rejects->orbit_fail_streak);
-    put_uint8(w, rejects->orbit_fail_reason);
-    put_uint16(w, rejects->gyro_fail_streak);
+    put_uint16(w, adcs->rej_gyro_stuck);
+    put_uint16(w, adcs->rej_gyro_spike);
+    put_uint16(w, adcs->rej_mag_stuck);
+    put_uint16(w, adcs->rej_mag_norm);
+    put_uint16(w, adcs->rej_mag_nan);
+    put_uint16(w, adcs->rej_innovation_gated);
+    put_uint16(w, adcs->rej_null_ptr);
+    put_uint16(w, adcs->rej_bad_dt);
+    put_uint16(w, adcs->rej_pd_total);
+    // 18 photodiodes fit in 24 bits: the low 3 bytes of the mask, most significant first
+    put_uint8(w, (uint8_t)((adcs->pd_failing_mask >> 16) & 0xFF));
+    put_uint8(w, (uint8_t)((adcs->pd_failing_mask >> 8) & 0xFF));
+    put_uint8(w, (uint8_t)(adcs->pd_failing_mask & 0xFF));
+    put_uint8(w, adcs->tle_accepted);
+    put_uint8(w, adcs->tle_rejected);
+    put_uint8(w, adcs->tle_last_reject);
+    put_uint16(w, adcs->orbit_fail_streak);
+    put_uint8(w, adcs->orbit_fail_reason);
+    put_uint16(w, adcs->gyro_fail_streak);
+    for (size_t i = 0; i < TEL_ARRAY_LEN(adcs->mag_bias_nT); i++) {
+        put_uint16(w, (uint16_t)adcs->mag_bias_nT[i]); // two's complement
+    }
+    put_uint8(w, adcs->flags2);
+    put_uint8(w, adcs->coil_config);
+    put_bytes(w, adcs->mag_map, sizeof(adcs->mag_map)); // int8: two's complement, one byte each
+    put_bytes(w, adcs->gyro_map, sizeof(adcs->gyro_map));
+    put_uint16(w, adcs->rej_mag_gyro_mismatch);
 }
 
 static void serialize_mram(tel_writer_t *w, const tel_mram_data_t *mram) {
@@ -408,13 +417,18 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
     put_uint32(&w, downlink->sband.last_transmission_timestamp);
     serialize_eps(&w, &downlink->eps);
     serialize_state_machine(&w, &downlink->state_machine);
+    const size_t adcs_start = w.offset;
     serialize_adcs(&w, &downlink->adcs);
+    // The layout table in telemetry.h is what the ground decodes by: a section that no longer matches it is a bug
+    if (adcs_start != TEL_DOWNLINK_OFF_ADCS || w.offset - adcs_start != TEL_DOWNLINK_ADCS_SIZE) {
+        return true;
+    }
     put_uint32s(&w, downlink->command_timestamps, TEL_ARRAY_LEN(downlink->command_timestamps));
     serialize_mram(&w, &downlink->mram);
     serialize_os_errors(&w, &downlink->os_errors);
 
-    if (w.overflow) {
-        return true; // the fields don't fit in TELEMETRY_DOWNLINK_SIZE
+    if (w.overflow || w.offset != TEL_DOWNLINK_USED_SIZE) {
+        return true; // the fields don't fit in TELEMETRY_DOWNLINK_SIZE, or don't match the layout table in telemetry.h
     }
 
     // Spare space at the end of the packet

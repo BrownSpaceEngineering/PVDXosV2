@@ -74,6 +74,7 @@ typedef struct {
     uint16_t len;
     uint16_t apid;                        // SPP APID of the packet, see CCSDS_APID_* in ccsds.h
     uint8_t vcid;                         // USLP virtual channel the packet is sent or was received on, see radio_routing.h
+    uint32_t pass;                        // Downlink only: the pass it belongs to. Dropped if that pass has ended
     uint8_t data[RADIO_PAYLOAD_MAX_SIZE]; // SPP user data field, e.g. one CFDP PDU
 } radio_queue_item_t;
 
@@ -131,6 +132,7 @@ struct uhf_ctx {
     TickType_t beacon_end;     // Absolute tick at which BEACON stops sending and goes back to LISTEN, set by LISTEN
     TickType_t yield_deadline; // Absolute tick at which ESTABLISH_SEND yields, set on entering it
     bool sband_pass;           // Type of the current pass, from PUSP_NOTIF_SBAND_PASS on the SYN that opened it
+    bool rx_only_pass;         // The last SYN had PUSP_NOTIF_RX_ONLY_PASS: stay in ESTABLISH_RECV and send nothing
 };
 
 extern const uhf_state_desc_t uhf_state_descs[UHF_STATE_COUNT];
@@ -253,13 +255,21 @@ static inline bool uhf_rx_sband_pass(const uhf_rx_t *rx) {
     return (rx->notifs & PUSP_NOTIF_SBAND_PASS) != 0;
 }
 
+// Whether a received SYN asks for a receive-only pass (PUSP_NOTIF_RX_ONLY_PASS)
+static inline bool uhf_rx_rx_only_pass(const uhf_rx_t *rx) {
+    return (rx->notifs & PUSP_NOTIF_RX_ONLY_PASS) != 0;
+}
+
 /**
  * Checks shared by every link state, which call it first. A SYN means the ground restarted the link: sends SYN_ACK
- * (re-arming the retry timer if already in SYN_RECV). A SYN of the same pass type stays in the same pass; one of the
- * other type ends the pass and starts a new one of its type (CFDP drops its transaction). No packet from the ground for
+ * (re-arming the retry timer if already in SYN_RECV). A SYN with PUSP_NOTIF_RX_ONLY_PASS sends nothing and goes to
+ * ESTABLISH_RECV instead; a SYN without it while transmit is disabled (only possible in a receive-only pass) is ignored.
+ * A SYN of the same pass type stays in the same pass; one of the other type ends the pass and starts a new one of its
+ * type (CFDP drops its transaction). A receive-only pass is a UHF pass. No packet from the ground for
  * UHF_LINK_TIMEOUT_MS drops the link (logged).
  *
- * \return SYN_RECV on a SYN, LISTEN on a timeout, else ctx->state: the handler carries on only if this is ctx->state
+ * \return SYN_RECV or ESTABLISH_RECV on a SYN, LISTEN on a timeout, else ctx->state: the handler carries on only if
+ * this is ctx->state
  */
 uhf_state_t uhf_link_check(uhf_ctx_t *ctx, const uhf_rx_t *rx);
 

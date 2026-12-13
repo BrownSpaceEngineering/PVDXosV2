@@ -17,6 +17,7 @@
 #include "spp.h"
 #include "state_machine.h"
 #include "task_list.h"
+#include "tasks/adcs/adcs_task.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
 
@@ -218,12 +219,9 @@ static void uhf_rx_classify(uhf_rx_t *out) {
             return;
         }
 
-        // Only trust the time once the packet is known to be from the ground station
-        command_t cmd = (command_t){.target = p_adcs_task,
-                                    .data = {.timestamp = packet_view.secondary_header.timestamp},
-                                    .data_type = CMD_DATA_TIMESTAMP,
-                                    .operation = OPERATION_SET_UNIX_TIME,
-                                    .result = SUCCESS};
+        // Only trust the time once the packet is known to be from the ground station. ADCS treats time set this way as
+        // ground time (it may point again after a reboot); ADCS_SET_UTC must only ever carry ground time
+        command_t cmd = get_adcs_set_utc_command(packet_view.secondary_header.timestamp);
         enqueue_command(&cmd);
     }
 
@@ -388,7 +386,11 @@ bool uhf_tx_process() {
     if (xQueueReceive(downlink_queue, &item, 0) == pdPASS) {
         size_t packet_len = 0;
         size_t frame_sz = AT86RF215_MAX_PDU;
-        if (spp_wrap(&item, spp_buffer, sizeof(spp_buffer), &packet_len)) {
+        const radio_link_view_t view = radio_link_view();
+        if (!view.link_up || item.pass != view.pass) {
+            // Queued by CFDP for a pass that ended just before, after radio_link_set_up() emptied the queue
+            warning("Radio: dropping downlink packet from pass %lu\n", (unsigned long)item.pass);
+        } else if (spp_wrap(&item, spp_buffer, sizeof(spp_buffer), &packet_len)) {
             warning("SPP: failed to wrap %u byte packet for APID 0x%x\n", item.len, item.apid);
         } else if (uslp_mapp_request(at86_buffer, &frame_sz, spp_buffer, (uint16_t)packet_len, RADIO_GMAP_ID(item.vcid), SPP_VERSION_NUMBER,
                                      RADIO_SDU_ID, USLP_QOS_EXPEDITED)) {

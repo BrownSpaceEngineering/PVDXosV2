@@ -58,7 +58,7 @@ flash_to_mram:
 list_files:
 	make -C src list_files
 
-# this command will start gdb from a breakpoint at main
+# this command will start gdb from a breakpoint at pvdx_main
 # use connect_bl to start from the beginning
 connect:
 	JLinkExe -CommanderScript flash.jlink \
@@ -78,7 +78,7 @@ connect:
 		-ex "monitor reset" \
 		-ex "break go_to_app" \
 		-ex "continue" \
-		-ex "break main" \
+		-ex "break pvdx_main" \
 		-ex "continue" \
 		bootloader/src/preboot.elf
 
@@ -98,7 +98,7 @@ connect_tasks:
 		-ex "set confirm on" \
 		-ex "target remote localhost:2331" \
 		-ex "monitor reset" \
-		-ex "break main" \
+		-ex "break pvdx_main" \
 		bootloader/src/preboot.elf
 
 # connect for debugging bootloader
