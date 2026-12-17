@@ -135,6 +135,21 @@ static status_t fg_read_reg16(uint16_t reg, uint16_t *out) {
     return SUCCESS;
 }
 
+// Writes a 16-bit little-endian register of the currently-selected gauge.
+static status_t fg_write_reg16(uint16_t reg, uint16_t value) {
+    uint8_t slave = (reg < 0x100) ? FG_MAX_ADDR_LOW : FG_MAX_ADDR_HIGH;
+    uint8_t reg_byte = (uint8_t)(reg & 0xFF);
+    uint8_t buf[2] = {(uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
+
+    i2c_m_sync_set_slaveaddr(&I2C_SENSORS, slave, I2C_M_SEVEN);
+    int32_t rc = i2c_m_sync_cmd_write(&I2C_SENSORS, reg_byte, buf, 2);
+    if (rc != 0) {
+        warning("fuel_gauge: write reg 0x%03x (slave 0x%02x) failed rc=%ld %s\n", reg, slave, (long)rc, fg_i2c_err_str(rc));
+        return ERROR_I2C_FAILED;
+    }
+    return SUCCESS;
+}
+
 // ---------------------- Conversions (see datasheet LSBs) ----------------------
 
 static inline float fg_conv_soc(uint16_t raw) {
@@ -299,14 +314,184 @@ status_t fg_mux_self_test(void) {
 }
 #endif
 
+// ---------------------- Configuration ----------------------
+// A gauge's state of charge is only as good as its configuration (FG_* in fuel_gauge_driver.h). The gauge keeps it in
+// shadow RAM, which it recalls from its nonvolatile memory at power-up and applies at every fuel gauge reset. PVDXos
+// writes only shadow RAM, never the nonvolatile memory: that takes a Copy NV Block, which the part allows 7 times in
+// its life. So after a power-up the gauge is back to whatever its nonvolatile memory holds, and the next boot loads
+// the configuration again; a gauge already holding it is left alone, so its learned capacity and charge are kept.
+
+// Register encodings (MAX17205 datasheet): capacity 5 uVh / Rsense per LSB, current 1.5625 uV / Rsense per LSB,
+// VEmpty's empty voltage 10 mV per LSB in bits 15:7 and recovery voltage 40 mV per LSB in bits 6:0, nRSense 10 uOhm
+#define FG_DESIGNCAP ((uint16_t)(FG_CELL_CAPACITY_MAH * 1e-3f * FG_RSENSE_OHMS / 5.0e-6f + 0.5f))
+#define FG_ICHGTERM  ((uint16_t)(FG_CHG_TERM_A * FG_RSENSE_OHMS / 1.5625e-6f + 0.5f))
+#define FG_VEMPTY                                                    \
+    ((uint16_t)(((uint16_t)(FG_EMPTY_CELL_V / 0.01f + 0.5f) << 7) | \
+                ((uint16_t)(FG_RECOVERY_CELL_V / 0.04f + 0.5f) & 0x7Fu)))
+#define FG_NRSENSE ((uint16_t)(FG_RSENSE_OHMS / 10e-6f + 0.5f))
+
+// A configuration register: where it lives in shadow RAM, the register a fuel gauge reset restores it to (0 if none),
+// and its value
+typedef struct {
+    uint16_t shadow;
+    uint16_t active;
+    uint16_t value;
+} fg_config_reg_t;
+
+static const fg_config_reg_t fg_config[] = {
+    {MAX17205_REG_NPACKCFG, MAX17205_REG_PACKCFG, FG_PACKCFG},
+    {MAX17205_REG_NRSENSE, 0, FG_NRSENSE},
+    {MAX17205_REG_NDESIGNCAP, MAX17205_REG_DESIGNCAP, FG_DESIGNCAP},
+    {MAX17205_REG_NICHGTERM, MAX17205_REG_ICHGTERM, FG_ICHGTERM},
+    {MAX17205_REG_NVEMPTY, MAX17205_REG_VEMPTY, FG_VEMPTY},
+    {MAX17205_REG_NFULLSOCTHR, MAX17205_REG_FULLSOCTHR, FG_FULLSOCTHR},
+};
+
+// Restore-enable bits that must be set; the registers' other bits are left as they are
+typedef struct {
+    uint16_t reg;
+    uint16_t bits;
+} fg_config_bits_t;
+
+static const fg_config_bits_t fg_config_bits[] = {
+    {MAX17205_REG_NNVCFG0, FG_NNVCFG0_BITS},
+    {MAX17205_REG_NNVCFG1, FG_NNVCFG1_BITS},
+};
+
+#define FG_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+// Whether the selected gauge holds the configuration, in shadow RAM and in the registers it's restored to. Logs each
+// register that differs.
+static status_t fg_config_matches_locked(uint8_t gauge, bool *matches) {
+    *matches = true;
+    for (size_t i = 0; i < FG_ARRAY_LEN(fg_config); i++) {
+        const uint16_t regs[2] = {fg_config[i].shadow, fg_config[i].active};
+        for (size_t j = 0; j < 2 && regs[j] != 0; j++) {
+            uint16_t value = 0;
+            ret_err_status(fg_read_reg16(regs[j], &value), "fuel_gauge: configuration read failed\n");
+            if (value != fg_config[i].value) {
+                info("fuel_gauge: gauge %u reg 0x%03x is 0x%04x, configured 0x%04x\n", gauge, regs[j], value, fg_config[i].value);
+                *matches = false;
+            }
+        }
+    }
+    for (size_t i = 0; i < FG_ARRAY_LEN(fg_config_bits); i++) {
+        uint16_t value = 0;
+        ret_err_status(fg_read_reg16(fg_config_bits[i].reg, &value), "fuel_gauge: configuration read failed\n");
+        if ((value & fg_config_bits[i].bits) != fg_config_bits[i].bits) {
+            info("fuel_gauge: gauge %u reg 0x%03x is 0x%04x, needs bits 0x%04x\n", gauge, fg_config_bits[i].reg, value,
+                 fg_config_bits[i].bits);
+            *matches = false;
+        }
+    }
+    return SUCCESS;
+}
+
+// Writes the configuration to the selected gauge's shadow RAM and restarts its fuel gauge, which applies it. The
+// restart drops what the gauge had learned, so this is only for a gauge that doesn't hold the configuration.
+static status_t fg_load_config_locked(void) {
+    for (size_t i = 0; i < FG_ARRAY_LEN(fg_config); i++) {
+        ret_err_status(fg_write_reg16(fg_config[i].shadow, fg_config[i].value), "fuel_gauge: configuration write failed\n");
+    }
+    for (size_t i = 0; i < FG_ARRAY_LEN(fg_config_bits); i++) {
+        uint16_t value = 0;
+        ret_err_status(fg_read_reg16(fg_config_bits[i].reg, &value), "fuel_gauge: configuration read failed\n");
+        ret_err_status(fg_write_reg16(fg_config_bits[i].reg, value | fg_config_bits[i].bits),
+                       "fuel_gauge: configuration write failed\n");
+    }
+    // The full capacity to start from; the gauge then learns the cells' own and backs it up here
+    ret_err_status(fg_write_reg16(MAX17205_REG_NFULLCAPNOM, FG_DESIGNCAP), "fuel_gauge: configuration write failed\n");
+
+    ret_err_status(fg_write_reg16(MAX17205_REG_CONFIG2, MAX17205_CONFIG2_POR_CMD), "fuel_gauge: fuel gauge reset failed\n");
+    os_delay_ms(MAX17205_TPOR_MS);
+    return SUCCESS;
+}
+
 /**
- * \brief Brings up the ALRT input and probes the configured gauges.
+ * \brief Makes sure the selected gauge holds the configuration, loading it if not, and clears Status.POR.
+ * \param was_reset set when the gauge was restarted, so its outputs aren't ready until FStat.DNR clears
+ * \return SUCCESS; ERROR_SANITY_CHECK_FAILED if the gauge didn't take the configuration; ERROR_I2C_FAILED
+ */
+static status_t fg_configure_locked(uint8_t channel, bool *was_reset) {
+    const uint8_t gauge = channel + 1;
+    *was_reset = false;
+
+    // Status.POR says whether the gauge reset since PVDXos last cleared it
+    uint16_t status = 0;
+    ret_err_status(fg_read_reg16(MAX17205_REG_STATUS, &status), "fuel_gauge: Status read failed\n");
+
+    bool matches = false;
+    ret_err_status(fg_config_matches_locked(gauge, &matches), "fuel_gauge: configuration check failed\n");
+    if (matches) {
+        info("fuel_gauge: gauge %u configured (Status=0x%04x)\n", gauge, status);
+    } else {
+        info("fuel_gauge: gauge %u loading its configuration (Status=0x%04x)\n", gauge, status);
+        ret_err_status(fg_load_config_locked(), "fuel_gauge: configuration load failed\n");
+        *was_reset = true;
+        ret_err_status(fg_config_matches_locked(gauge, &matches), "fuel_gauge: configuration check failed\n");
+        if (matches) {
+            info("fuel_gauge: gauge %u configured\n", gauge);
+        } else {
+            warning("fuel_gauge: gauge %u did not take its configuration; its state of charge may be off\n", gauge);
+        }
+    }
+
+    // Clear POR (the restart above sets it too), so that the next boot can tell whether the gauge reset in between
+    ret_err_status(fg_read_reg16(MAX17205_REG_STATUS, &status), "fuel_gauge: Status read failed\n");
+    if (status & MAX17205_STATUS_POR) {
+        ret_err_status(fg_write_reg16(MAX17205_REG_STATUS, status & (uint16_t)~MAX17205_STATUS_POR),
+                       "fuel_gauge: Status write failed\n");
+    }
+    return matches ? SUCCESS : ERROR_SANITY_CHECK_FAILED;
+}
+
+// After a restart, a gauge's outputs (state of charge among them) aren't computed until FStat.DNR clears, within
+// 1.845 s. Waits for the restarted gauges so that the first readings are real ones, releasing the bus in between.
+#define FG_DNR_POLL_MS 100
+
+static void fg_wait_data_ready(const bool was_reset[FG_NUM_PACKS]) {
+    bool waiting[FG_NUM_PACKS];
+    memcpy(waiting, was_reset, sizeof(waiting));
+
+    for (uint32_t waited_ms = 0;; waited_ms += FG_DNR_POLL_MS) {
+        bool any_waiting = false;
+        lock_mutex(i2c_sensors_bus_mutex);
+        for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
+            if (!waiting[ch]) {
+                continue;
+            }
+            uint16_t fstat = MAX17205_FSTAT_DNR;
+            if (fg_mux_select(ch) == SUCCESS && fg_read_reg16(MAX17205_REG_FSTAT, &fstat) == SUCCESS &&
+                !(fstat & MAX17205_FSTAT_DNR)) {
+                waiting[ch] = false;
+            } else {
+                any_waiting = true;
+            }
+        }
+        fg_mux_disable();
+        unlock_mutex(i2c_sensors_bus_mutex);
+
+        if (!any_waiting) {
+            return;
+        }
+        if (waited_ms >= MAX17205_DNR_TIMEOUT_MS) {
+            for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
+                if (waiting[ch]) {
+                    warning("fuel_gauge: gauge %u data still not ready %lu ms after its restart\n", ch + 1, (unsigned long)waited_ms);
+                }
+            }
+            return;
+        }
+        os_delay_ms(FG_DNR_POLL_MS);
+    }
+}
+
+/**
+ * \brief Brings up the ALRT input and makes sure each gauge is configured (fg_configure_locked).
  *
- * For each channel this logs Status + the volatile/NV cell-config and capacity
- * registers. The PackCfg/nPackCfg NCELLS field reveals whether the part is set up
- * for a 2S pack, which answers the open "is NV programmed?" question by observation.
- * A failure on one gauge is logged and skipped so a single bad gauge does not block
- * the others. No NV is written in this pass.
+ * A failure on one gauge is logged and skipped so a single bad gauge does not block the others.
+ * \return SUCCESS, or ERROR_I2C_FAILED if a gauge didn't answer. A gauge that didn't take its configuration still
+ *         reads, so that is only a warning.
  */
 status_t init_fuel_gauges(void) {
     if (device_disabled(EPS_ID)) {
@@ -322,6 +507,8 @@ status_t init_fuel_gauges(void) {
 
     info("fuel_gauge: TCA9546A mux, %u packs (SERCOM6 SDA=PD09 SCL=PD08)\n", FG_NUM_PACKS);
     status_t result = SUCCESS;
+    bool was_reset[FG_NUM_PACKS] = {false};
+    bool any_reset = false;
     for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
         if (fg_mux_select(ch) != SUCCESS) {
             warning("fuel_gauge: gauge %u unreachable (channel select failed)\n", ch + 1);
@@ -336,30 +523,18 @@ status_t init_fuel_gauges(void) {
         }
         info("fuel_gauge: gauge %u DevName=0x%04x (I2C register read OK)\n", ch + 1, devname);
 
-        uint16_t status = 0, packcfg = 0, npackcfg = 0, designcap = 0, ndesigncap = 0;
-        status_t rs = SUCCESS, rp = SUCCESS, rn = SUCCESS, rd = SUCCESS, rnd = SUCCESS;
-
-        rs = fg_read_reg16(MAX17205_REG_STATUS, &status);
-        rp = fg_read_reg16(MAX17205_REG_PACKCFG, &packcfg);
-        rn = fg_read_reg16(MAX17205_REG_NPACKCFG, &npackcfg);
-        rd = fg_read_reg16(MAX17205_REG_DESIGNCAP, &designcap);
-        rnd = fg_read_reg16(MAX17205_REG_NDESIGNCAP, &ndesigncap);
-
-        if (rs != SUCCESS || rp != SUCCESS || rn != SUCCESS || rd != SUCCESS || rnd != SUCCESS) {
-            warning("fuel_gauge: gauge %u config read error(s)\n", ch + 1);
+        if (fg_configure_locked(ch, &was_reset[ch]) == ERROR_I2C_FAILED) {
             result = ERROR_I2C_FAILED;
-            continue;
         }
-
-        // NCELLS occupies the low 4 bits of PackCfg/nPackCfg (Fig 37). Log raw + NCELLS.
-        info(
-            "fuel_gauge: gauge %u: Status=0x%04x PackCfg=0x%04x (NCELLS=%u) "
-            "nPackCfg=0x%04x (NCELLS=%u) DesignCap=0x%04x nDesignCap=0x%04x\n",
-            ch + 1, status, packcfg, (unsigned)(packcfg & 0x000F), npackcfg, (unsigned)(npackcfg & 0x000F), designcap, ndesigncap);
+        any_reset = any_reset || was_reset[ch];
     }
 
     fg_mux_disable();
     unlock_mutex(i2c_sensors_bus_mutex);
+
+    if (any_reset) {
+        fg_wait_data_ready(was_reset);
+    }
     return result;
 }
 
