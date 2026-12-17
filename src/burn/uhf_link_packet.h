@@ -3,7 +3,9 @@
 
 #include <stdint.h>
 
-#define LINK_CALLSIGN "AC1VL " // Station callsign, space padded
+#include "globals.h"
+
+#define LINK_CALLSIGN SAT_CALLSIGN
 #define LINK_VERSION 1
 #define LINK_SSID_AT86 1
 #define LINK_SSID_HACKRF 2
@@ -20,7 +22,7 @@ typedef enum {
 
 typedef struct __attribute__((packed)) {
     uint8_t length;
-    char callsign[6];
+    char callsign[CALLSIGN_LENGTH];
     uint8_t ver_ssid;
     uint32_t seq;
     uint8_t type;
@@ -32,6 +34,5 @@ typedef struct __attribute__((packed)) {
 #define LINK_FCS_SIZE 2
 
 _Static_assert(LINK_HEADER_SIZE == 13, "link packet header must be 13 bytes");
-_Static_assert(sizeof(LINK_CALLSIGN) == 7, "LINK_CALLSIGN must be a 6 character string, padded with spaces if shorter");
 
 #endif // UHF_LINK_PACKET_H

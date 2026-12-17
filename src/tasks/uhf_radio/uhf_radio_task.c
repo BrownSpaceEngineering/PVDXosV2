@@ -65,8 +65,7 @@ static bool heard_ground;
 
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
-// Ground station callsign, checked against the SPP secondary header of every uplinked packet that has one
-static const uint8_t ground_callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE] = {'A', 'C', '1', 'V', 'L', ' '}; // AC1VL
+_Static_assert(SPP_SECONDARY_HEADER_CALLSIGN_SIZE == CALLSIGN_LENGTH, "SPP callsign field must fit GROUND_CALLSIGN");
 
 /**
  * Sets up IRQs for the At86
@@ -214,7 +213,7 @@ static void uhf_rx_classify(uhf_rx_t *out) {
     if (packet_view.header.secondary_header_flag) {
         len -= SPP_SECONDARY_HEADER_SIZE;
 
-        if (memcmp(packet_view.secondary_header.callsign, ground_callsign, sizeof(ground_callsign)) != 0) {
+        if (memcmp(packet_view.secondary_header.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) != 0) {
             warning("Radio: dropping space packet with non-ground station callsign\n");
             return;
         }

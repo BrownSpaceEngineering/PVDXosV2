@@ -47,7 +47,22 @@
     #define DEFAULT_LOG_LEVEL DEBUG // The default log level for the system for debug and unit test builds
 #endif
 
-#define SEGGER_RTT_LOG_BUFFER_SIZE 16384 // How big the RTT buffer is for logging (this buffer is flushed to the host regularly)
+// How big the RTT buffer is for logging (the host drains it regularly; lines that don't fit are dropped). Dev builds log
+// at DEBUG, faster than a 2 KB buffer drains, so they get a bigger one. RAM is tight, and nobody reads RTT in orbit
+#ifdef DEVBUILD
+    #define SEGGER_RTT_LOG_BUFFER_SIZE 16384
+#else
+    #define SEGGER_RTT_LOG_BUFFER_SIZE 2048
+#endif
+
+/* ---------- CALLSIGNS ---------- */
+
+// Each is 6 characters, padded with spaces if shorter, and is sent and compared exactly as written (no terminator)
+#define SAT_CALLSIGN "AC1VL "    // The satellite's own: in every frame it sends (SPP downlinks, the burn sequence's beacons)
+#define GROUND_CALLSIGN "AC1VL " // The ground station's: an uplink (file or SPP packet) is refused without it
+#define CALLSIGN_LENGTH 6
+_Static_assert(sizeof(SAT_CALLSIGN) - 1 == CALLSIGN_LENGTH, "SAT_CALLSIGN must be 6 characters, padded with spaces");
+_Static_assert(sizeof(GROUND_CALLSIGN) - 1 == CALLSIGN_LENGTH, "GROUND_CALLSIGN must be 6 characters, padded with spaces");
 
 /* ---------- TASK CONSTANTS ---------- */
 

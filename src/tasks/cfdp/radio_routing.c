@@ -10,6 +10,8 @@
 
 #include "ccsds/radio_routing.h"
 
+#include <string.h>
+
 #include "ccsds/uslp.h"
 #include "cfdp_task.h"
 #include "checks/device_checks.h"
@@ -125,12 +127,11 @@ bool spp_wrap(const radio_queue_item_t *it, uint8_t *buf, size_t buf_size, size_
         boot_time = 0;
     }
 
-    // TODO(temp): placeholder callsign. Transmitting on UHF needs the real callsign before flight
     spp_secondary_packet_header_t secondary_header = {
         .timestamp = unix_time,
         .boot_timestamp = boot_time,
-        .callsign = {'A', 'C', '1', 'V', 'L', ' '}, // Station callsign AC1VL, space padded
     };
+    memcpy(secondary_header.callsign, SAT_CALLSIGN, SPP_SECONDARY_HEADER_CALLSIGN_SIZE);
 
     return spp_packet_serialize(&primary_header, &secondary_header, it->data, it->len, buf, buf_size, packet_len);
 }

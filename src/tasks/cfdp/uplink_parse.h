@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "globals.h"
+
 // An uplink is a file received with CFDP (so it has no SPP headers): a 16-byte preamble followed by n_cmds commands
 //   preamble: callsign (6) | message_size (4) | n_cmds (2) | timestamp (4)
 //   command:  type (2) | data size (4) | data (data size)
@@ -14,8 +16,8 @@
 
 #define UPLINK_PREAMBLE_SIZE 16
 #define UPLINK_CMD_HEADER_SIZE 6
-#define UPLINK_CALLSIGN_LENGTH 6
-#define UPLINK_CALLSIGN "AC1VL " // Station callsign, space padded
+#define UPLINK_CALLSIGN_LENGTH CALLSIGN_LENGTH
+#define UPLINK_CALLSIGN GROUND_CALLSIGN
 
 #define UPLINK_MAX_CMDS 16
 #define UPLINK_DISPLAY_BITMAP_SIZE 8192 // 256 x 64 pixels, 4 bits (16 levels) each
