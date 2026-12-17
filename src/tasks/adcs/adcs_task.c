@@ -649,7 +649,11 @@ status_t adcs_read_photodiodes(float *const photodiodes) {
     // The beacon's raw photodiode codes; a failed read keeps the last good ones
     telemetry_update_photodiode_data(codes);
 
-    // TODO(blocked on hardware team): confirm PHD_n is wired to PHOTODIODES[n], and that MIN/MAX_READING are in volts
+    // codes[n] is PHD_n, which is the PMB's photodiode n + 1: the boards number photodiodes from 1 and the code from 0.
+    // PMB PDn leaves on PMB J2 pin n, which meets compute board J13 pin n, which is PHD_(n-1) (PVDXdevref boards/
+    // adcs-pmb, compute-board/compute4layer). adcs-c numbers PHOTODIODES the same way (index 0 = physical pin 1), so
+    // codes[n] goes with PHOTODIODES[n] as is.
+    // TODO(blocked on hardware team): confirm that MIN/MAX_READING are in volts
     for (size_t i = 0; i < NUM_DIODES; i++) {
         photodiodes[i] = (float)codes[i] / PHD_ADC_FS * PHD_VREF_V;
     }
