@@ -10,6 +10,9 @@
 #include "rtos_start.h"
 #include "uhf_radio/uhf_radio_task.h"
 
+// cfdp_send_nak sends every tracked gap in one PDU, which cfdp_send refuses if it's larger than the radio payload
+_Static_assert(16 + 9 + 8 * CFDP_MAX_SEGMENT_REQUESTS <= RADIO_PAYLOAD_MAX_SIZE, "a full NAK buffer must fit in one radio payload");
+
 uint32_t next_seq_num(void) {
     static uint32_t counter = 0;
     return ++counter;
@@ -32,9 +35,12 @@ int cfdp_send(void *buff, size_t sz, radio_stream_t stream) {
     item.apid = CCSDS_APID_CFDP;
     memcpy(item.data, buff, sz);
 
+    // A transaction's PDUs belong to its pass. Anything else answers a PDU just received, so belongs to this one
+    const uint32_t pass = cfdp_txn_store.active ? cfdp_txn_store.txn.pass : radio_link_view().pass;
     TickType_t wait = (stream == RADIO_STREAM_CFDP_REPLY) ? CFDP_SEND_REPLY_WAIT : CFDP_SEND_NO_WAIT;
-    if (radio_route_send(stream, &item, wait)) {
-        return -1; // queue full, caller retries later
+    if (radio_route_send(stream, &item, pass, wait)) {
+        // UHF queue full: the caller retries later. S-band down or the pass over: the main loop ends the transaction
+        return -1;
     }
 
     return 0;

@@ -198,8 +198,8 @@ There are 3 build types. Each one rebuilds the bootloader and creates `flash.bin
 | `make release` | Release | The image that flies |
 | `make test` | Unit test | Running the firmware tests in `src/tests/` |
 
-- **Dev (`make` / `make dev`)** compiles with `-DDEVBUILD`, has logs and is `-O0`
-- **Release (`make release`)** compiles with `-DRELEASE -O2` and always does a clean build first, cosmic monkey is disabled, and logging is disabled.
+- **Dev (`make` / `make dev`)** compiles with `-DDEVBUILD`, has logs and is `-Os` (every build type is; `ASF/gcc/Makefile` sets it)
+- **Release (`make release`)** compiles with `-DRELEASE` and always does a clean build first, cosmic monkey is disabled, and logging is disabled.
 - **Test (`make test`)** compiles with `-DUNITTEST -DDEVBUILD`. Before FreeRTOS starts, `main` calls `tests_run()`, which prints `[TEST]` lines and a final `test results: passed/total` line over RTT. 
 -
   By default every test is built. To build only some tests, list them in `TESTS` (names aren't case-sensitive):

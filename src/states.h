@@ -25,7 +25,6 @@ typedef enum { // preliminary contents; still under discussion
     STATE_SBAND_PASS,
     STATE_UHF_PASS,
     STATE_REFLASH,
-    // STATE_FAKE_HEARTBEAT, // EXAMPLE ONLY: not a real PVDX state; disabled, IDLE no longer goes here
     NUM_STATES
 } state_id_t;
 
@@ -40,9 +39,19 @@ typedef enum {
     NUM_POWER_OVERRIDES, // not an override
 } power_override_t;
 
-// How long a FORCE_HIGH lasts, from the last time the ground sent it, before the task manager goes back to AUTO. In
-// seconds rather than ms so that pdMS_TO_TICKS can't overflow if it's raised
-#define POWER_FORCE_HIGH_DURATION_S (60u * 60u) // 1 hour
+/** TODO: Finalize high power override duration. */
+// Duration of a FORCE_HIGH override in milliseconds before returning to AUTO.
+#define POWER_FORCE_HIGH_DURATION_MS (1000u * 60u * 12u) // 12 minutes
+
+// Transition thresholds used by states.c (here so that the state machine tests use the same values)
+#define LOW_BATTERY_LEVEL 0.25       // Below 25% charge, go to low power
+#define RECOVERED_BATTERY_LEVEL 0.26 // Above 26% charge, leave low power
+#define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
+#define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
+#define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
+// Give up on a picture whose display/camera/display-off sequence hasn't finished (a command was lost, say). Covers
+// display setup plus every camera attempt (CAMERA_TASK_CAPTURE_ATTEMPTS) with a wide margin
+#define PICTURE_CAPTURE_TIMEOUT_MS 60000
 
 typedef struct { // preliminary contents; still under discussion
     bool in_sunlight;
@@ -72,6 +81,7 @@ typedef struct { // preliminary contents; still under discussion
     uint32_t override_photo_time; // Unix time to take it at, 0 for as soon as possible
     // Exception: the task manager turns FORCE_HIGH back into AUTO itself after POWER_FORCE_HIGH_DURATION_S
     power_override_t power_state_override;
+    TickType_t last_power_override_tick;
 } input_t;
 
 typedef enum { // preliminary contents; still under discussion
@@ -91,6 +101,7 @@ typedef enum { // preliminary contents; still under discussion
     SAFE_DISABLE_RADIO_UPDATE,
     OVERRIDE_TAKE_PHOTO_UPDATE, // override_take_photo and override_photo_time
     POWER_STATE_OVERRIDE_UPDATE,
+    LAST_POWER_OVERRIDE_TICK_UPDATE, /** TODO: needs to be updated by whatever sets power override state */
     NUM_INPUT_UPDATE_OPTIONS
 } input_update_t;
 

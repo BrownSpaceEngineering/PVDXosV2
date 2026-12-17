@@ -14,12 +14,22 @@
     (NVMCTRL_INTFLAG_ADDRE | NVMCTRL_INTFLAG_PROGE | NVMCTRL_INTFLAG_LOCKE | NVMCTRL_INTFLAG_ECCSE | NVMCTRL_INTFLAG_ECCDE |               \
      NVMCTRL_INTFLAG_NVME | NVMCTRL_INTFLAG_SEESOVF)
 
+#define NVM_READY_TIMEOUT_CYCLES (120000u * 1000u)  // 120 MHz, 1000 ms
+                                                    // should be more than enough for one bootloader block
+
 static bool nvm_wait_ready(void) {
-    while (!hri_nvmctrl_get_STATUS_READY_bit(NVMCTRL)) {
-        watchdog_pet();
+    const uint32_t start = DWT->CYCCNT;
+    uint32_t i = 0u;
+    while ((uint32_t)(DWT->CYCCNT - start) < NVM_READY_TIMEOUT_CYCLES) {
+        if (hri_nvmctrl_get_STATUS_READY_bit(NVMCTRL)) {
+            return true;
+        }
+        if ((i++ & 0b1111111111u) == 0u) {
+            watchdog_pet();
+        }
     }
 
-    return true;
+    return hri_nvmctrl_get_STATUS_READY_bit(NVMCTRL);
 }
 
 static bool nvm_command(uint32_t address, uint16_t command) {

@@ -55,6 +55,7 @@ compile_commands.json
 
 # scratch
 scratch/
+scenarios/
 
 # Bootloader build artifacts (the ASF Makefile there is tracked) and generated linker scripts
 bootloader/ASF/gcc/*

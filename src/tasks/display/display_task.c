@@ -97,12 +97,14 @@ void display_park_if_stopped(void) {
  *
  * \brief Asks the camera to photograph what is currently on the display
  */
-static void request_photo(void) {
+static bool request_photo(void) {
     command_t cmd = get_camera_capture_command();
     const status_t status = enqueue_command(&cmd);
     if (status != SUCCESS) {
         warning("display: Failed to request a photo from the camera (status %d)\n", status);
+        return false;
     }
+    return true;
 }
 
 /**
@@ -115,6 +117,24 @@ static void report_photo_taken(void) {
     const status_t status = enqueue_command(&cmd);
     if (status != SUCCESS) {
         warning("display: Failed to report photo taken to the state machine (status %d)\n", status);
+    }
+}
+
+/**
+ * \fn photograph_display
+ *
+ * \brief The next step of the photo sequence once the image has been drawn (or failed to be): the camera photographs
+ *      the display either way, since this sequence is the only time a picture is taken. If the camera can't be asked,
+ *      the photo counts as taken, so that STATE_PICTURE_CAPTURE ends now rather than at its timeout and retrying
+ *
+ * \param draw_result what drawing the image returned
+ */
+static void photograph_display(status_t draw_result) {
+    if (draw_result != SUCCESS) {
+        warning("display: couldn't show the image (status %d), photographing anyway\n", draw_result);
+    }
+    if (!request_photo()) {
+        report_photo_taken();
     }
 }
 
@@ -293,10 +313,10 @@ void exec_command_display(command_t *const p_cmd) {
     switch (p_cmd->operation) {
         case OPERATION_POWER_OFF:
             p_cmd->result = display_off();
-            if (p_cmd->result == SUCCESS) {
-                // The camera turns the display off once it has taken the photo
-                report_photo_taken();
-            }
+            // The camera turns the display off once it has taken the photo (or given up on it). Reported even if
+            // display_off() failed, so STATE_PICTURE_CAPTURE doesn't wait for its timeout: leaving it parks this task,
+            // which holds the display in reset
+            report_photo_taken();
             break;
         case OPERATION_DISPLAY_INIT:
             p_cmd->result = init_display_hardware();
@@ -305,16 +325,11 @@ void exec_command_display(command_t *const p_cmd) {
             break;
         case OPERATION_DISPLAY_IMAGE:
             p_cmd->result = display_image((const color_t *)p_cmd->data.display_data);
-            if (p_cmd->result == SUCCESS) {
-                // Photograph the image now that it is on the display
-                request_photo();
-            }
+            photograph_display(p_cmd->result);
             break;
         case OPERATION_DISPLAY_STORED_IMAGE:
             p_cmd->result = display_stored_image();
-            if (p_cmd->result == SUCCESS) {
-                request_photo();
-            }
+            photograph_display(p_cmd->result);
             break;
         case OPERATION_CLEAR_IMAGE:
             p_cmd->result = clear_image();

@@ -15,6 +15,11 @@ EXCLUDE_PATHS := $(PVDXOS_DIR)/src/libraries/adcs \
 				 $(PVDXOS_DIR)/src/linalg/LinearAlgebra/kf.c \
 				 $(PVDXOS_DIR)/src/tests/test_linalg.c \
 
+# The tests are only compiled into `make test` builds: dev, release and every other build leave src/tests out entirely
+ifeq ($(filter test,$(MAKECMDGOALS)),)
+    EXCLUDE_PATHS += $(PVDXOS_DIR)/src/tests
+endif
+
 # generate flags to pass to find to exclude paths from above
 EXCLUDE_FLAGS := $(foreach dir,$(EXCLUDE_PATHS),-not -path "$(dir)/*")
 
@@ -143,7 +148,7 @@ CFLAGS += -Wno-unused-parameter #Because some ASF functions have unused paramete
 
 # Tests that `make test` can build individually. Each NAME is guarded by #ifdef TEST_NAME in src/tests
 # Keep this list in sync with src/tests/test.h
-TEST_NAMES := SPP LINALG CFDP USLP PMB TELEMETRY UPLINK FLOAT PUSP STATES MRAM
+TEST_NAMES := SPP LINALG CFDP USLP PMB TELEMETRY UPLINK FLOAT PUSP STATES SBAND MRAM
 
 # `make test TESTS="spp cfdp"` builds only those tests by passing -DTEST_SPP -DTEST_CFDP.
 # Leaving TESTS empty builds the default tests; destructive hardware MRAM tests are opt-in only.
@@ -157,7 +162,7 @@ TEST_DEFINES := $(addprefix -DTEST_,$(SELECTED_TESTS))
 # Build-specific flags
 CFLAGS_DEV := -DDEVBUILD
 CFLAGS_UNITTEST := -DUNITTEST -DDEVBUILD -Wno-unused-variable $(TEST_DEFINES)
-CFLAGS_RELEASE := -DRELEASE -O2
+CFLAGS_RELEASE := -DRELEASE
 
 ### All these variables are exported to the child makefile, and affect its behavior ###
 # Build directories the child makefile creates before compiling
