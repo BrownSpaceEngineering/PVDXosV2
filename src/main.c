@@ -43,7 +43,19 @@
 #include "watchdog_driver.h"
 
 #define BURN_WAIT_MINUTES 30
-#define BURN_ON_FOR_SECONDS 30
+// How long the burn wire is on, by the lowest pack's charge just before it fires. The wire runs straight off the packs'
+// unregulated voltage, so it heats faster on a fuller pack (P = V^2 / R): ground tests burned through within 5 s on a
+// pack at least half charged. A low pack gets longer, and a fuller one shorter, so the unregulated draw is only long
+// when it has to be. The charge wait below means a burn normally starts at 50% or more.
+// TODO(blocked on power team): the power team proposed these and asked for a second opinion
+#define BURN_ON_SECONDS_BELOW_20_PCT 30
+#define BURN_ON_SECONDS_BELOW_50_PCT 20
+#define BURN_ON_SECONDS_ABOVE_50_PCT 10
+#define BURN_ON_SECONDS_NO_PACK_READ 30 // no fuel gauge answered: the longest
+// The burn wire fires BURN_FIRINGS times, BURN_RETRY_PAUSE_S apart. Nothing senses whether the antenna deployed, so the
+// later firings are retries in case an earlier one didn't burn through, and they always run.
+#define BURN_FIRINGS 3u
+#define BURN_RETRY_PAUSE_S 60u
 #define POST_BURN_STEP_MINUTES 2 // wait before each post-burn step
 
 #define CAMERA_CAPTURE_ATTEMPTS 3
@@ -148,7 +160,7 @@ static status_t PVDX_init(void) {
 typedef struct {
     uint32_t boot_count;     // boots seen since the record was created
     uint32_t burned;         // nonzero once the burn wire has been fired
-    uint32_t burn_attempts;  // incremented just before each burn, so a reboot mid-burn is visible
+    uint32_t burn_attempts;  // firings started: incremented just before each, so a reboot mid-burn is visible
     uint32_t elapsed_wait_s; // seconds of the pre-burn wait completed so far
     uint32_t charge_wait_s;  // seconds spent after that waiting for the packs to charge
 } burn_record_t;
@@ -192,6 +204,20 @@ static bool read_lowest_pack_soc(float *const p_soc_pct) {
         }
     }
     return any_valid;
+}
+
+// How long to fire the burn wire for, from the lowest pack's charge now (BURN_ON_SECONDS_*)
+[[maybe_unused]] static uint32_t burn_on_seconds(void) {
+    float soc_pct = 0.0f;
+    if (!read_lowest_pack_soc(&soc_pct)) {
+        warning_impl("[!] No battery pack read before the burn; burning for the longest time\n");
+        return BURN_ON_SECONDS_NO_PACK_READ;
+    }
+    const uint32_t seconds = soc_pct < 20.0f   ? BURN_ON_SECONDS_BELOW_20_PCT
+                             : soc_pct < 50.0f ? BURN_ON_SECONDS_BELOW_50_PCT
+                                               : BURN_ON_SECONDS_ABOVE_50_PCT;
+    info_impl("[+] Lowest battery pack at %ld m%%: burn for %lu s\n", (long)(soc_pct * 1000.0f), (unsigned long)seconds);
+    return seconds;
 }
 
 /* ---------- REFLASH RECORD IN MRAM ---------- */
@@ -434,26 +460,39 @@ void pvdx_main(void) {
             save_burn_record(&burn_record);
         }
 
-        // Recorded before burning, so that a reboot mid-burn shows up as an attempt
-        burn_record.burn_attempts++;
-        save_burn_record(&burn_record);
-
 // BEFORE-FLIGHT: define macro
 #ifdef BURN_SEQUENCE_FIRE_BURN_WIRE
-        // stuff commented out for utmost safety
+        // Fire BURN_FIRINGS times. burn_attempts counts the firings started, so a reboot partway carries on with the
+        // next one (the interrupted one counts), and a firing that browns the board out can't repeat forever.
+        while (burn_record.burn_attempts < BURN_FIRINGS) {
+            if (burn_record.burn_attempts > 0) {
+                info_impl("[+] Next burn in %lu s\n", (unsigned long)BURN_RETRY_PAUSE_S);
+                wait_seconds_feeding_watchdog(BURN_RETRY_PAUSE_S);
+            }
+            const uint32_t on_s = burn_on_seconds();
 
-        // BEFORE-FLIGHT: uncomment and test
-        // gpio_set_pin_level(BURN, true);
+            // Recorded before burning, so that a reboot mid-burn shows up as an attempt
+            burn_record.burn_attempts++;
+            save_burn_record(&burn_record);
 
-        info_impl("[+] Burn pin (PB29) on for %d s (attempt %lu)\n", BURN_ON_FOR_SECONDS, (unsigned long)burn_record.burn_attempts);
-        wait_seconds_feeding_watchdog(BURN_ON_FOR_SECONDS);
+            // stuff commented out for utmost safety
 
-        // BEFORE-FLIGHT: uncomment and test
-        // gpio_set_pin_level(BURN, false);
+            // BEFORE-FLIGHT: uncomment and test
+            // gpio_set_pin_level(BURN, true);
+
+            info_impl("[+] Burn pin (PB29) on for %lu s (firing %lu of %u)\n", (unsigned long)on_s,
+                      (unsigned long)burn_record.burn_attempts, BURN_FIRINGS);
+            wait_seconds_feeding_watchdog(on_s);
+
+            // BEFORE-FLIGHT: uncomment and test
+            // gpio_set_pin_level(BURN, false);
+
+            info_impl("[+] Burn pin (PB29) off\n");
+        }
 
         burn_record.burned = 1;
         save_burn_record(&burn_record);
-        info_impl("[+] Burn pin (PB29) off; burn recorded in MRAM\n");
+        info_impl("[+] Burn recorded in MRAM\n");
 #else
         info_impl("[+] BURN_SEQUENCE_FIRE_BURN_WIRE is not defined: burn wire not fired\n");
 #endif
