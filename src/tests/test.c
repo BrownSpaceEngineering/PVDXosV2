@@ -23,6 +23,7 @@
 #include "logging.h"
 #include "os_delay.h"
 #include "states.h"
+#include "tasks/perovskite/perovskite_task.h"
 #include "telemetry/telemetry.h"
 #include "tests/test_pusp.h"
 #include "tests/test_sband.h"
@@ -49,6 +50,7 @@ void test_float(void);
 void test_mram(void);
     #endif
 void test_pmb(void);
+void test_perovskite_flags(void);
 void test_states_power(void);
     #ifdef TEST_STATES
 void test_states_transitions(void);
@@ -65,6 +67,7 @@ void tests_run(void) {
     test_uslp();
     #endif
     #ifdef TEST_PMB
+    test_perovskite_flags();
     test_pmb();
     #endif
     #ifdef TEST_FLOAT
@@ -2021,6 +2024,57 @@ static int test_pmb_sanity(void) {
     int failures = (tests_total - tests_passed) - failed_before;
     test_log("--- pmb sanity: %d check(s) failed ---\n", failures);
     return failures;
+}
+
+// Checks perovskite_flag_pixels() on a made-up sweep (no hardware): one pixel per kind of fault, the rest healthy
+static perovskite_sweep_t test_sweep;
+
+void test_perovskite_flags(void) {
+    test_log("----- testing perovskite pixel flags -----\n");
+    perovskite_sweep_t *s = &test_sweep;
+    memset(s, 0, sizeof(*s));
+    s->step_count = 8;
+
+    // Healthy pixels: a falling IV curve, offset per pixel so no two match
+    for (uint8_t px = 0; px < PEROVSKITE_PIXEL_COUNT; px++) {
+        for (uint32_t step = 0; step < PEROVSKITE_STEP_COUNT; step++) {
+            s->current[px][step] = step < s->step_count ? (int16_t)(4000 - 400 * (int32_t)step + 50 * px) : PEROVSKITE_SAMPLE_INVALID;
+        }
+    }
+    // px 1: route failed, so nothing measured
+    s->pixel_flags[1] = PEROVSKITE_FLAG_ROUTE_FAILED;
+    for (uint32_t step = 0; step < s->step_count; step++) {
+        s->current[1][step] = PEROVSKITE_SAMPLE_INVALID;
+    }
+    s->current[2][3] = PEROVSKITE_SAMPLE_INVALID; // px 2: one failed step
+    for (uint32_t step = 0; step < s->step_count; step++) {
+        s->current[3][step] = (int16_t)((step % 2) ? 2 : -2); // px 3: open, noise around 0
+        s->current[4][step] = (int16_t)(1500 + (step % 2));   // px 4: doesn't follow the voltage
+        s->current[6][step] = (int16_t)(s->current[5][step] + 1); // px 6: copy of px 5 (stuck mux)
+    }
+    s->current[7][0] = 32767; // px 7: saturated
+
+    perovskite_flag_pixels(s);
+
+    PVDX_ASSERT_MSG(s->pixel_flags[0] == 0, "perovskite healthy pixel unflagged\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[1] == (PEROVSKITE_FLAG_ROUTE_FAILED | PEROVSKITE_FLAG_STEP_FAILED), "perovskite route failed\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[2] == PEROVSKITE_FLAG_STEP_FAILED, "perovskite step failed\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[3] == PEROVSKITE_FLAG_DEAD, "perovskite dead pixel\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[4] == PEROVSKITE_FLAG_FLAT, "perovskite flat pixel\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[5] == PEROVSKITE_FLAG_DUPLICATE && s->pixel_flags[6] == PEROVSKITE_FLAG_DUPLICATE,
+                    "perovskite duplicate pixels\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[7] == PEROVSKITE_FLAG_CLIPPED, "perovskite clipped pixel\n");
+    bool rest_clear = true;
+    for (uint8_t px = 8; px < PEROVSKITE_PIXEL_COUNT; px++) {
+        rest_clear = rest_clear && s->pixel_flags[px] == 0;
+    }
+    PVDX_ASSERT_MSG(rest_clear, "perovskite other pixels unflagged\n");
+
+    // Flags come from the samples alone: a second run gives the same flags
+    s->pixel_flags[0] = PEROVSKITE_FLAG_DEAD;
+    perovskite_flag_pixels(s);
+    PVDX_ASSERT_MSG(s->pixel_flags[0] == 0 && s->pixel_flags[1] == (PEROVSKITE_FLAG_ROUTE_FAILED | PEROVSKITE_FLAG_STEP_FAILED),
+                    "perovskite flags recomputed, route kept\n");
 }
 
 void test_pmb(void) {
