@@ -21,10 +21,9 @@
 // Shortest time between watchdog check-ins. The radio task's watchdog timeout is in task_list.c
 #define UHF_CHECKIN_PERIOD_MS 1000
 
-// TODO(temp): placeholder RF settings, copied from the burn sequence except for the PHY (the burn sequence uses its own
-// link config, which the radio task doesn't have). All three must match the ground station and be confirmed on hardware
-#define UHF_FREQ_HZ 437765000UL
-#define UHF_TX_POWER 0
+// TODO(temp): placeholder PHY (the burn sequence uses its own link config, which the radio task doesn't have). It, and
+// UHF_FREQ_HZ / UHF_TX_POWER in globals.h (shared with the burn sequence), must match the ground station and be
+// confirmed on hardware
 #define UHF_PHY_CONFIG AT86_MR_FSK
 #define UHF_PHY_IS_RAW (UHF_PHY_CONFIG == AT86_MR_FSK)
 // TODO(temp): placeholder. RAW mode has no PHR, so every uplink frame must be exactly this many bytes

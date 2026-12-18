@@ -61,10 +61,12 @@ status_t reflash_bootloaders(void) {
             continue;
         }
 
-        // NVM commands/cache settings are shared. IRQs and the hardware watchdog remain active.
-        vTaskSuspendAll();
+        // NVM commands/cache settings are shared, so nothing else may run while the slot is rewritten. The critical section
+        // masks interrupts up to configMAX_SYSCALL_INTERRUPT_PRIORITY as well as task switches; the driver only touches
+        // registers, times out with DWT cycles (not ticks) and pets the hardware watchdog itself.
+        taskENTER_CRITICAL();
         bool programmed = flash_program_bootloader_block(address, slot_buffer);
-        (void)xTaskResumeAll();
+        taskEXIT_CRITICAL();
         if (!programmed || !flash_read_bootloader_block(address, slot_buffer) || !slot_crc_valid(slot_buffer, sizeof(slot_buffer))) {
             warning("reflash: slot %u repair failed\n", (unsigned int)index);
             result = ERROR_WRITE_FAILED;

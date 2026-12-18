@@ -30,6 +30,10 @@
 // Uncomment to make the burn sequence's startup camera check also capture a picture over RTT channel 2
 #define BURN_SEQUENCE_CAMERA_CHECK_CAPTURE
 
+// UHF settings shared by the radio task and the burn sequence's UHF, so the two can't drift apart
+#define UHF_FREQ_HZ 437765000UL
+#define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps (31 is about +14.5 dBm out of the AT86RF215)
+
 #define BURN_UHF_MODE_BEACON 0
 #define BURN_UHF_MODE_LINK 1
 #define BURN_UHF_MODE_OFF 2

@@ -23,8 +23,8 @@
 #define REQ_CLOSURE 0   // 1 : requested, 0 : not requested
 #define CHECKSUM_TYPE 0 // Default to 0 (Modular Checksum)
 
-#define CFDP_MAX_SEGMENT_REQUESTS 16
-#define CFDP_MAX_SEGMENTS (MAX_FILE_SIZE / SEGMENT_SIZE) // 128 segments
+// Most gaps tracked at once. Every gap goes in one NAK PDU (16 header + 9 + 8 per gap), which must fit the radio payload
+#define CFDP_MAX_SEGMENT_REQUESTS 60
 
 // Placeholder sizes until real image/telemetry sources are wired in.
 #define IMAGE_FILE_SZ MAX_FILE_SIZE

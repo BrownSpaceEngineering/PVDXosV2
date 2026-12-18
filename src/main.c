@@ -244,7 +244,12 @@ static void log_boot_record(void) {
         record_reflash(false);
         return;
     }
-    telemetry_update_last_bootloader(record->stage2_slot);
+    telemetry_update_boot_data(&(tel_boot_data_t){
+        .stage2_slot = record->stage2_slot,
+        .repair = record->repair,
+        .blocks_flagged = record->blocks_flagged,
+        .blocks_unfixed = record->blocks_unfixed,
+    });
 
     if (record->stage2_slot == BOOT_STAGE2_SLOT_FALLBACK) {
         warning("Boot: all stage-2 copies failed their CRC; stage 1 started the OS directly (no MRAM repair)\n");

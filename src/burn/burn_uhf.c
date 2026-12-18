@@ -19,8 +19,6 @@
     #include "logging.h"
     #include "watchdog_driver.h"
 
-    #define UHF_FREQ_HZ 437765000UL
-    #define UHF_TX_POWER 10
     #define UHF_BEACON_COUNT 10
     #define UHF_BEACON_PERIOD_MS 1000
     #define UHF_BEACON_TEXT "PVDX post-burnwire UHF beacon"

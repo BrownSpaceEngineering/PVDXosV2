@@ -13,7 +13,6 @@
 #include "camera_task.h"
 #include "display_task.h"
 #include "globals.h"
-#include "heartbeat_task.h"
 #include "task_manager_task.h"
 #include "tasks/adcs/adcs_task.h"
 #include "tasks/cfdp/cfdp_task.h"
@@ -91,24 +90,6 @@ pvdx_task_t display_task = {.name = "Display",
                             .last_checkin_time_ticks = 0xDEADBEEF,
                             .has_registered = false,
                             .task_type = ACTUATOR};
-
-pvdx_task_t heartbeat_task = {
-    .name = "Heartbeat",
-    .enabled = true,
-    .handle = NULL,
-    .command_queue = NULL,
-    .init = NULL,
-    .function = main_heartbeat,
-    .stack_size = HEARTBEAT_TASK_STACK_SIZE,
-    .stack_buffer = heartbeat_mem.heartbeat_task_stack,
-    .pvParameters = NULL,
-    .priority = 2,
-    .task_tcb = &heartbeat_mem.heartbeat_task_tcb,
-    .watchdog_timeout_ms = 10000,
-    .last_checkin_time_ticks = 0xDEADBEEF,
-    .has_registered = false,
-    .task_type = ACTUATOR // not OS, so that the state machine can turn it on and off (see STATE_FAKE_HEARTBEAT)
-};
 
 pvdx_task_t cfdp_task = {.name = "CFDP",
                          .enabled = false,
@@ -235,7 +216,6 @@ pvdx_task_t *const p_watchdog_task = &watchdog_task;
 pvdx_task_t *const p_task_manager_task = &task_manager_task;
 pvdx_task_t *const p_adcs_task = &adcs_task;
 pvdx_task_t *const p_display_task = &display_task;
-pvdx_task_t *const p_heartbeat_task = &heartbeat_task;
 pvdx_task_t *const p_cfdp_task = &cfdp_task;
 pvdx_task_t *const p_uhf_radio_task = &uhf_radio_task;
 pvdx_task_t *const p_fuel_gauge_task = &fuel_gauge_task;
@@ -252,9 +232,8 @@ pvdx_task_t *const task_list_null_terminator = NULL;
 // NOTE: Watchdog task must be first in the list, Command Dispatcher second, and Task Manager third.
 // If you change the order of any of these, make sure that main.c reflects the change and update this comment.
 pvdx_task_t *task_list[] = {
-    p_watchdog_task,  p_task_manager_task, p_adcs_task,       p_display_task, p_heartbeat_task,  p_cfdp_task,
-    p_uhf_radio_task, p_fuel_gauge_task,   p_thermistor_task, p_camera_task,  p_perovskite_task, p_reflash_task,
-    task_list_null_terminator,
+    p_watchdog_task,   p_task_manager_task, p_adcs_task,   p_display_task,    p_cfdp_task,    p_uhf_radio_task,
+    p_fuel_gauge_task, p_thermistor_task,   p_camera_task, p_perovskite_task, p_reflash_task, task_list_null_terminator,
 };
 
 /**

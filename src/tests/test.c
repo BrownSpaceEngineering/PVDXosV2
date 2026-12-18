@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "boot_record.h"
 #include "ccsds/ccsds.h"
 #include "ccsds/spp.h"
 #include "ccsds/uslp.h"
@@ -31,8 +32,9 @@
 #define GROUND_CALLSIGN_BYTES                                                                                                  \
     GROUND_CALLSIGN[0], GROUND_CALLSIGN[1], GROUND_CALLSIGN[2], GROUND_CALLSIGN[3], GROUND_CALLSIGN[4], GROUND_CALLSIGN[5]
 
-// test.c is compiled in every build, but the tests use hooks (test_mem, uslp_test_last_frame) that only unit test builds
-// have. Which tests run is chosen in tests_run(); the linker drops the rest.
+// src/Makefile only compiles src/tests into `make test` builds. The UNITTEST guard stays as a backstop, since the tests
+// use hooks (test_mem, uslp_test_last_frame) that only unit test builds have. Which tests run is chosen in tests_run();
+// the linker drops the rest.
 #ifdef UNITTEST
 
 int tests_passed = 0;
@@ -48,11 +50,14 @@ void test_telemetry_downlink(void);
 void test_telemetry_setters(void);
 void test_uplink_parse(void);
 void test_float(void);
-#ifdef TEST_MRAM
+    #ifdef TEST_MRAM
 void test_mram(void);
-#endif
+    #endif
 void test_pmb(void);
 void test_states_power(void);
+    #ifdef TEST_STATES
+void test_states_transitions(void);
+    #endif
 
 void tests_run(void) {
     #ifdef TEST_SPP
@@ -85,6 +90,7 @@ void tests_run(void) {
     #endif
     #ifdef TEST_STATES
     test_states_power();
+    test_states_transitions();
     #endif
     #ifdef TEST_SBAND
     test_sband();
@@ -885,7 +891,12 @@ void test_telemetry_downlink(void) {
     bool err;
 
     memset(&downlink, 0, sizeof(downlink));
-    downlink.last_bootloader = 2;
+    downlink.boot = (tel_boot_data_t){
+        .stage2_slot = 2,
+        .repair = BOOT_REPAIR_DONE,
+        .blocks_flagged = 0x4102030405060708ULL,
+        .blocks_unfixed = 0x4002000400060008ULL,
+    };
     downlink.magnetometer.revid_register = 0x5A;
     downlink.magnetometer.bist_register = 0xA5;
     downlink.magnetometer.raw_readings[0] = 1;
@@ -930,7 +941,10 @@ void test_telemetry_downlink(void) {
     // The expected bytes below were generated with Python's struct module, independently of telemetry.c.
     // Each assert costs RAM in the test image, so rather than comparing every byte, these check one section
     // near the start, one in the middle, and the last field, which together pin down every field's size and order
-    // Magnetometer, right after the 1-byte last bootloader
+    const uint8_t expected_boot[] = {0x02, 0x04,
+                                     0x41, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+                                     0x40, 0x02, 0x00, 0x04, 0x00, 0x06, 0x00, 0x08};
+    // Magnetometer, right after the 18-byte Boot section
     uint8_t expected_mag[] = {0x5A, 0xA5,                                                              // revid, bist
                               0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFE, 0x12, 0x34, 0x56, 0x78,  // raw
                               0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00}; // gain adjusted
@@ -958,26 +972,26 @@ void test_telemetry_downlink(void) {
     err = telemetry_downlink_serialize(&downlink, buf, sizeof(buf));
     PVDX_ASSERT_MSG(!err, "downlink serialize\n");
     PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 492, "downlink is a 512-byte packet minus its 20 bytes of SPP headers\n");
-    PVDX_ASSERT_MSG(buf[0] == 2, "downlink last bootloader (no spp headers or timestamps)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[1], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
-    PVDX_ASSERT_MSG(buf[73] == 0xAB && buf[74] == 0xCD, "downlink last photodiode (uint16)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[105], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
-    PVDX_ASSERT_MSG(buf[210] == 0x55 && buf[211] == 0x66 && buf[212] == 0x77 && buf[213] == 0x88,
+    PVDX_ASSERT_MSG(memcmp(buf, expected_boot, sizeof(expected_boot)) == 0, "downlink boot bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[18], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
+    PVDX_ASSERT_MSG(buf[90] == 0xAB && buf[91] == 0xCD, "downlink last photodiode (uint16)\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[122], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
+    PVDX_ASSERT_MSG(buf[227] == 0x55 && buf[228] == 0x66 && buf[229] == 0x77 && buf[230] == 0x88,
                     "downlink last transition time (uint32)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[277], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[285], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[314], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[294], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[302], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[331], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
     // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
-    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 217 && TEL_DOWNLINK_OFF_COMMANDS == 330 && TEL_DOWNLINK_OFF_MRAM == 394 &&
-                        TEL_DOWNLINK_OFF_OS_ERRORS == 431 && TEL_DOWNLINK_USED_SIZE == 471,
+    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 234 && TEL_DOWNLINK_OFF_COMMANDS == 347 && TEL_DOWNLINK_OFF_MRAM == 411 &&
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 448 && TEL_DOWNLINK_USED_SIZE == 488,
                     "downlink layout table\n");
-    PVDX_ASSERT_MSG(buf[390] == 0xCA && buf[391] == 0xFE && buf[392] == 0xBA && buf[393] == 0xBE,
+    PVDX_ASSERT_MSG(buf[407] == 0xCA && buf[408] == 0xFE && buf[409] == 0xBA && buf[410] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
-    PVDX_ASSERT_MSG(buf[394] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[467] == 0x11 && buf[468] == 0x22 && buf[469] == 0x33 && buf[470] == 0x44, "downlink last os error timestamp\n");
+    PVDX_ASSERT_MSG(buf[411] == 0x39, "downlink mram status (1 byte)\n");
+    PVDX_ASSERT_MSG(buf[484] == 0x11 && buf[485] == 0x22 && buf[486] == 0x33 && buf[487] == 0x44, "downlink last os error timestamp\n");
 
     bool spare_zeroed = true;
-    for (size_t i = 471; i < TELEMETRY_DOWNLINK_SIZE; i++) {
+    for (size_t i = 488; i < TELEMETRY_DOWNLINK_SIZE; i++) {
         spare_zeroed = spare_zeroed && buf[i] == 0;
     }
     PVDX_ASSERT_MSG(spare_zeroed, "downlink spare bytes zeroed\n");
@@ -990,26 +1004,26 @@ void test_telemetry_downlink(void) {
 }
 
     // Offsets of fields in a serialized downlink, from the order in telemetry_downlink_serialize()
-    #define TEL_OFF_LAST_BOOTLOADER 0
-    #define TEL_OFF_MAG_RAW 3   // after revid and bist
-    #define TEL_OFF_MAG_GAIN 15 // gain-adjusted readings
-    #define TEL_OFF_MAGNETORQUER 27
-    #define TEL_OFF_PHOTODIODE 39
-    #define TEL_OFF_GYRO_RAW 75
-    #define TEL_OFF_GYRO_RATE 87
-    #define TEL_OFF_GYRO_HEALTH 99
-    #define TEL_OFF_CAMERA 100 // health, last capture succeeded, resolution
-    #define TEL_OFF_DISPLAY_HEALTH 103
-    #define TEL_OFF_UHF_HEALTH 104
-    #define TEL_OFF_SBAND 105 // health, last transmission timestamp
-    #define TEL_OFF_EPS 110   // charge, voltage, current, temperature; 4 floats each
-    #define TEL_OFF_STATE_HISTORY 174
-    #define TEL_OFF_TRANSITION_TIMES 182
-    #define TEL_OFF_STATE_INPUTS 214
-    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 217: position, attitude, gyro bias, covariance diag, opmode, ...
-    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 285: sensor and orbit checks, 29 bytes
-    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 330
-    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 394: status, reflash count, reflash timestamps
+    #define TEL_OFF_MAG_REGISTERS 18 // revid and bist
+    #define TEL_OFF_MAG_RAW 20  // after revid and bist
+    #define TEL_OFF_MAG_GAIN 32 // gain-adjusted readings
+    #define TEL_OFF_MAGNETORQUER 44
+    #define TEL_OFF_PHOTODIODE 56
+    #define TEL_OFF_GYRO_RAW 92
+    #define TEL_OFF_GYRO_RATE 104
+    #define TEL_OFF_GYRO_HEALTH 116
+    #define TEL_OFF_CAMERA 117 // health, last capture succeeded, resolution
+    #define TEL_OFF_DISPLAY_HEALTH 120
+    #define TEL_OFF_UHF_HEALTH 121
+    #define TEL_OFF_SBAND 122 // health, last transmission timestamp
+    #define TEL_OFF_EPS 127   // charge, voltage, current, temperature; 4 floats each
+    #define TEL_OFF_STATE_HISTORY 191
+    #define TEL_OFF_TRANSITION_TIMES 199
+    #define TEL_OFF_STATE_INPUTS 231
+    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 234: position, attitude, gyro bias, covariance diag, opmode, ...
+    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 302: sensor and orbit checks, 29 bytes
+    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 347
+    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 411: status, reflash count, reflash timestamps
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {
@@ -1038,7 +1052,14 @@ void test_telemetry_setters(void) {
     bool ok;
 
     test_log("telemetry setter tests:\n");
-    telemetry_update_last_bootloader(1);
+    telemetry_collect(&downlink);
+    const tel_boot_data_t original_boot = downlink.boot;
+    telemetry_update_boot_data(&(tel_boot_data_t){
+        .stage2_slot = 1,
+        .repair = BOOT_REPAIR_DONE,
+        .blocks_flagged = 0x4000000000000003ULL,
+        .blocks_unfixed = 0x4000000000000001ULL,
+    });
 
     // A good gyro read, then a failed one, which must mark it broken but keep the last good rates
     SCH1_result_t gyro = {.Rate1 = {1.0f, -2.5f, 0.15625f}};
@@ -1115,7 +1136,10 @@ void test_telemetry_setters(void) {
 
     tel_collect_and_serialize(&downlink, buf);
 
-    PVDX_ASSERT_MSG(buf[TEL_OFF_LAST_BOOTLOADER] == 1, "last bootloader\n");
+    PVDX_ASSERT_MSG(buf[0] == 1 && buf[1] == BOOT_REPAIR_DONE && tel_be32_is(&buf[2], 0x40000000u) &&
+                        tel_be32_is(&buf[6], 3) && tel_be32_is(&buf[10], 0x40000000u) && tel_be32_is(&buf[14], 1),
+                    "boot slot, repair status and masks\n");
+    telemetry_update_boot_data(&original_boot); // Keep the real boot record for later beacons.
     PVDX_ASSERT_MSG(buf[TEL_OFF_GYRO_HEALTH] == TEL_DEVICE_STATUS_BROKEN, "gyro broken after a failed read\n");
     PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_OFF_GYRO_RATE], 1.0f) && tel_be_float_is(&buf[TEL_OFF_GYRO_RATE + 4], -2.5f) &&
                         tel_be_float_is(&buf[TEL_OFF_GYRO_RATE + 8], 0.15625f),
@@ -1214,8 +1238,9 @@ void test_telemetry_setters(void) {
     PVDX_ASSERT_MSG(buf[TEL_OFF_DISPLAY_HEALTH] == (display_okay ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN),
                     "display check publishes health\n");
     // A magnetometer that answered ran the self test, whose result has STE and the BW/BP settings in its low bits
-    PVDX_ASSERT_MSG(buf[TEL_OFF_LAST_BOOTLOADER + 1] == (magnetometer_okay ? RM3100_REVID_VALUE : 0) &&
-                        (magnetometer_okay ? (buf[TEL_OFF_LAST_BOOTLOADER + 2] & 0x8F) == 0x8F : buf[TEL_OFF_LAST_BOOTLOADER + 2] == 0),
+    PVDX_ASSERT_MSG(buf[TEL_OFF_MAG_REGISTERS] == (magnetometer_okay ? RM3100_REVID_VALUE : 0) &&
+                        (magnetometer_okay ? (buf[TEL_OFF_MAG_REGISTERS + 1] & 0x8F) == 0x8F
+                                           : buf[TEL_OFF_MAG_REGISTERS + 1] == 0),
                     "magnetometer check publishes REVID and BIST\n");
 }
 
@@ -1436,6 +1461,391 @@ void test_states_power(void) {
     in.power_state_override = AUTO;
     PVDX_ASSERT_MSG(idle(&in) == STATE_LOW_POWER_IDLE, "AUTO: no pass with the battery low\n");
 }
+
+    #ifdef TEST_STATES
+    /* ---------- STATE MACHINE TRANSITIONS ----------
+     * Each state's fetch_next_state is a pure function of input_t, so it is tested directly: a table of hand-picked cases,
+     * then a sweep over every combination of the inputs the transitions read, checking rules that must always hold.
+     * Carrying a transition out (task enable/disable, on_enter) needs the scheduler and is not covered here.
+     * The table is const, so it lives in flash, and each check is one call site, which keeps the test image small.
+     */
+
+        #define TC_BATTERY_OK .battery_level = 1.0f  // above RECOVERED_BATTERY_LEVEL
+        #define TC_BATTERY_LOW .battery_level = 0.0f // below LOW_BATTERY_LEVEL
+
+typedef struct {
+    const char *name;
+    state_id_t from;
+    input_t in;
+    state_id_t expect;
+} transition_case_t;
+
+static const transition_case_t transition_cases[] = {
+    // IDLE: power, then UHF, then S-band, then picture, then perovskite, then reflash
+    {"idle: dark, nothing pending", STATE_IDLE, {TC_BATTERY_OK}, STATE_IDLE},
+    {"idle: low battery beats a uhf pass", STATE_IDLE, {TC_BATTERY_LOW, .uhf_pass_pending = true}, STATE_LOW_POWER_IDLE},
+    {"idle: uhf pass beats a picture", STATE_IDLE, {TC_BATTERY_OK, .uhf_pass_pending = true, .in_sunlight = true}, STATE_UHF_PASS},
+    {"idle: sband pass beats a picture", STATE_IDLE, {TC_BATTERY_OK, .sband_pass_pending = true, .in_sunlight = true}, STATE_SBAND_PASS},
+    {"idle: picture beats perovskite", STATE_IDLE, {TC_BATTERY_OK, .in_sunlight = true}, STATE_PICTURE_CAPTURE},
+    {"idle: perovskite once the photo is taken",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true},
+     STATE_PEROVSKITE_CAPTURE},
+    {"idle: perovskite beats a due reflash",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) + 1},
+     STATE_PEROVSKITE_CAPTURE},
+    {"idle: no sweep once the data is ready",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .perovskite_data_ready_for_downlink = true},
+     STATE_IDLE},
+    {"idle: reflash once the interval has passed",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) + 1},
+     STATE_REFLASH},
+    {"idle: no reflash at exactly the interval",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS)},
+     STATE_IDLE},
+    {"idle: reflash due across tick wraparound",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .last_reflash_tick = (TickType_t)-10, .current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) - 9},
+     STATE_REFLASH},
+    {"idle: reflash not due across tick wraparound",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .last_reflash_tick = (TickType_t)-10, .current_tick = 5},
+     STATE_IDLE},
+
+    // TAKE_PHOTO override (photo_taken_for_downlink set, so only the override can start a picture)
+    {"idle: override with no time -> picture",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true, .override_photo_time = 0, .utc_valid = true,
+      .current_utc = 1000},
+     STATE_PICTURE_CAPTURE},
+    {"idle: override before its time waits",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true, .override_photo_time = 2000, .utc_valid = true,
+      .current_utc = 1000},
+     STATE_IDLE},
+    {"idle: override at its time -> picture",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true, .override_photo_time = 2000, .utc_valid = true,
+      .current_utc = 2000},
+     STATE_PICTURE_CAPTURE},
+    {"idle: override with UTC unknown -> picture now",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true, .override_photo_time = 2000, .utc_valid = false},
+     STATE_PICTURE_CAPTURE},
+
+    // LOW_POWER_IDLE (the ground's overrides are covered by test_states_power)
+    {"low power: stays with the battery low", STATE_LOW_POWER_IDLE, {TC_BATTERY_LOW}, STATE_LOW_POWER_IDLE},
+    {"low power: recovered battery -> idle", STATE_LOW_POWER_IDLE, {TC_BATTERY_OK}, STATE_IDLE},
+
+    // Passes: switch straight to the other pass type, never through IDLE; only an S-band pass ends on low power
+    {"uhf: stays while the pass is pending", STATE_UHF_PASS, {TC_BATTERY_OK, .uhf_pass_pending = true}, STATE_UHF_PASS},
+    {"uhf: pass over -> idle", STATE_UHF_PASS, {TC_BATTERY_OK}, STATE_IDLE},
+    {"uhf: switches straight to sband", STATE_UHF_PASS, {TC_BATTERY_OK, .sband_pass_pending = true}, STATE_SBAND_PASS},
+    {"uhf: low battery does not end a uhf pass", STATE_UHF_PASS, {TC_BATTERY_LOW, .uhf_pass_pending = true}, STATE_UHF_PASS},
+    {"sband: stays while the pass is pending", STATE_SBAND_PASS, {TC_BATTERY_OK, .sband_pass_pending = true}, STATE_SBAND_PASS},
+    {"sband: pass over -> idle", STATE_SBAND_PASS, {TC_BATTERY_OK}, STATE_IDLE},
+    {"sband: switches straight to uhf", STATE_SBAND_PASS, {TC_BATTERY_OK, .uhf_pass_pending = true}, STATE_UHF_PASS},
+    {"sband: low battery ends the pass", STATE_SBAND_PASS, {TC_BATTERY_LOW, .sband_pass_pending = true}, STATE_LOW_POWER_IDLE},
+    {"sband: FORCE_HIGH keeps it going on a low battery",
+     STATE_SBAND_PASS,
+     {TC_BATTERY_LOW, .sband_pass_pending = true, .power_state_override = FORCE_HIGH},
+     STATE_SBAND_PASS},
+
+    // PICTURE_CAPTURE
+    {"picture: waits for the photo", STATE_PICTURE_CAPTURE, {TC_BATTERY_OK, .in_sunlight = true}, STATE_PICTURE_CAPTURE},
+    {"picture: photo taken -> idle", STATE_PICTURE_CAPTURE, {TC_BATTERY_OK, .photo_taken_for_downlink = true}, STATE_IDLE},
+    {"picture: waits for the override to clear",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true},
+     STATE_PICTURE_CAPTURE},
+    // Every exit goes back to IDLE (hub and spoke), which then goes to low power or the pass
+    {"picture: low battery -> idle", STATE_PICTURE_CAPTURE, {TC_BATTERY_LOW, .in_sunlight = true}, STATE_IDLE},
+    {"picture: uhf pass -> idle", STATE_PICTURE_CAPTURE, {TC_BATTERY_OK, .in_sunlight = true, .uhf_pass_pending = true}, STATE_IDLE},
+    {"picture: sband pass -> idle", STATE_PICTURE_CAPTURE, {TC_BATTERY_OK, .in_sunlight = true, .sband_pass_pending = true}, STATE_IDLE},
+    {"picture: a pass ends a waiting override",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true, .uhf_pass_pending = true},
+     STATE_IDLE},
+    {"picture: FORCE_HIGH keeps it going on a low battery",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_LOW, .in_sunlight = true, .power_state_override = FORCE_HIGH},
+     STATE_PICTURE_CAPTURE},
+    {"picture: FORCE_LOW -> idle",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .power_state_override = FORCE_LOW},
+     STATE_IDLE},
+    {"picture: still waiting before the timeout",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .current_tick = pdMS_TO_TICKS(PICTURE_CAPTURE_TIMEOUT_MS) - 1},
+     STATE_PICTURE_CAPTURE},
+    {"picture: timeout -> idle",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .current_tick = pdMS_TO_TICKS(PICTURE_CAPTURE_TIMEOUT_MS)},
+     STATE_IDLE},
+    {"picture: timeout across tick wraparound",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .last_transition_tick = (TickType_t)-10,
+      .current_tick = pdMS_TO_TICKS(PICTURE_CAPTURE_TIMEOUT_MS) - 10},
+     STATE_IDLE},
+    {"picture: timeout also ends a waiting override",
+     STATE_PICTURE_CAPTURE,
+     {TC_BATTERY_OK, .photo_taken_for_downlink = true, .override_take_photo = true,
+      .current_tick = pdMS_TO_TICKS(PICTURE_CAPTURE_TIMEOUT_MS)},
+     STATE_IDLE},
+
+    // PEROVSKITE_CAPTURE
+    {"perovskite: data ready -> idle",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .perovskite_data_ready_for_downlink = true},
+     STATE_IDLE},
+    {"perovskite: uhf pass ends the sweep",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .uhf_pass_pending = true},
+     STATE_IDLE},
+    {"perovskite: sband pass ends the sweep",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .sband_pass_pending = true},
+     STATE_IDLE},
+    {"perovskite: sweeping before the timeout",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 1},
+     STATE_PEROVSKITE_CAPTURE},
+    {"perovskite: timeout -> idle",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS)},
+     STATE_IDLE},
+    {"perovskite: timeout across tick wraparound",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .last_transition_tick = (TickType_t)-10,
+      .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 10},
+     STATE_IDLE},
+    {"perovskite: before the timeout across tick wraparound",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .in_sunlight = true, .last_transition_tick = (TickType_t)-10,
+      .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 11},
+     STATE_PEROVSKITE_CAPTURE},
+
+    // REFLASH: waits for reflash_on_enter's start update (last_reflash_tick == last_transition_tick), then for completion
+    {"reflash: waits for its start update",
+     STATE_REFLASH,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_reflash_tick = 50,
+      .current_tick = 100 + pdMS_TO_TICKS(REFLASH_START_TIMEOUT_MS) - 1},
+     STATE_REFLASH},
+    {"reflash: start update lost -> idle",
+     STATE_REFLASH,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_reflash_tick = 50, .current_tick = 100 + pdMS_TO_TICKS(REFLASH_START_TIMEOUT_MS)},
+     STATE_IDLE},
+    {"reflash: in progress",
+     STATE_REFLASH,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_reflash_tick = 100, .current_tick = 200, .reflash_in_progress = true},
+     STATE_REFLASH},
+    {"reflash: done -> idle",
+     STATE_REFLASH,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_reflash_tick = 100, .current_tick = 200},
+     STATE_IDLE},
+
+    // FIRST_BOOT has no transitions of its own yet
+    {"first boot -> idle", STATE_FIRST_BOOT, {TC_BATTERY_OK}, STATE_IDLE},
+};
+
+        #undef TC_BATTERY_OK
+        #undef TC_BATTERY_LOW
+
+// Every state has a transition function, and lists only tasks the state machine controls, including the always-on ones
+static bool test_states_table(void) {
+    bool all_have_checkers = true;
+    uint32_t uncontrolled = 0, missing_always_on = 0;
+    for (state_id_t state = 0; state < NUM_STATES; state++) {
+        if (mission_states[state].fetch_next_state == NULL) {
+            test_log("  state %d has no fetch_next_state\n", state);
+            all_have_checkers = false;
+        }
+        bool fuel_gauge = false, adcs = false, uhf_radio = false;
+        for (size_t i = 0; i < MAX_ENABLED_TASKS; i++) {
+            const pvdx_task_t *const p_task = mission_states[state].enabled_tasks[i];
+            if (p_task == NULL) {
+                continue;
+            }
+            if (p_task->task_type != SENSOR && p_task->task_type != ACTUATOR) {
+                test_log("  state %d lists %s, which the state machine does not control\n", state, p_task->name);
+                uncontrolled++;
+            }
+            fuel_gauge |= p_task == p_fuel_gauge_task;
+            adcs |= p_task == p_adcs_task;
+            uhf_radio |= p_task == p_uhf_radio_task;
+        }
+        if (!fuel_gauge || !adcs || !uhf_radio) {
+            test_log("  state %d is missing an always-on task (fuel gauge, ADCS or UHF radio)\n", state);
+            missing_always_on++;
+        }
+    }
+    PVDX_ASSERT_MSG(all_have_checkers, "states: every state has a fetch_next_state\n");
+    PVDX_ASSERT_MSG(uncontrolled == 0, "states: every listed task is SENSOR or ACTUATOR\n");
+    PVDX_ASSERT_MSG(missing_always_on == 0, "states: every state runs fuel gauge, ADCS and UHF radio\n");
+    return all_have_checkers;
+}
+
+static void test_states_transition_table(void) {
+    for (size_t i = 0; i < sizeof(transition_cases) / sizeof(transition_cases[0]); i++) {
+        const transition_case_t *const p_case = &transition_cases[i];
+        const state_id_t got = mission_states[p_case->from].fetch_next_state(&p_case->in);
+        if (got != p_case->expect) {
+            test_log("  %s: got state %d, expected %d\n", p_case->name, got, p_case->expect);
+        }
+        PVDX_ASSERT_MSG(got == p_case->expect, "states: transition case (see above)\n");
+    }
+}
+
+// The inputs the transitions read, one bit each in a sweep combination. The power override is swept separately
+typedef enum {
+    SWEEP_SUNLIGHT,
+    SWEEP_PHOTO_TAKEN,
+    SWEEP_PEROVSKITE_READY,
+    SWEEP_UHF_PASS,
+    SWEEP_SBAND_PASS,
+    SWEEP_REFLASH_IN_PROGRESS,
+    SWEEP_OVERRIDE_PHOTO,
+    SWEEP_UTC_VALID,
+    SWEEP_REFLASH_DUE,
+    SWEEP_BATTERY_LOW,
+    NUM_SWEEP_BITS
+} sweep_bit_t;
+
+static bool sweep_has(uint32_t bits, sweep_bit_t bit) {
+    return (bits >> bit) & 1u;
+}
+
+// All ticks are equal unless the reflash is due, so no timeout fires and a reflash's start update counts as applied. The
+// photo override's time is in the future, so it is due only when UTC is unknown
+static input_t sweep_input(uint32_t bits, power_override_t override) {
+    input_t in = {0};
+    in.in_sunlight = sweep_has(bits, SWEEP_SUNLIGHT);
+    in.photo_taken_for_downlink = sweep_has(bits, SWEEP_PHOTO_TAKEN);
+    in.perovskite_data_ready_for_downlink = sweep_has(bits, SWEEP_PEROVSKITE_READY);
+    in.uhf_pass_pending = sweep_has(bits, SWEEP_UHF_PASS);
+    in.sband_pass_pending = sweep_has(bits, SWEEP_SBAND_PASS);
+    in.reflash_in_progress = sweep_has(bits, SWEEP_REFLASH_IN_PROGRESS);
+    in.override_take_photo = sweep_has(bits, SWEEP_OVERRIDE_PHOTO);
+    in.override_photo_time = 2000;
+    in.utc_valid = sweep_has(bits, SWEEP_UTC_VALID);
+    in.current_utc = 1000;
+    if (sweep_has(bits, SWEEP_REFLASH_DUE)) {
+        // Just entered (REFLASH then waits for its start update, which has not been applied)
+        in.current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) + 1;
+        in.last_transition_tick = in.current_tick;
+    }
+    in.battery_level = sweep_has(bits, SWEEP_BATTERY_LOW) ? 0.0f : 1.0f;
+    in.power_state_override = override;
+    return in;
+}
+
+// The only transitions between two states other than IDLE. Switching pass type goes straight across, since going through
+// IDLE would suspend CFDP and drop its transaction; an S-band pass ends straight into low power, since the transmitter
+// is the biggest load
+static bool spoke_to_spoke_allowed(state_id_t from, state_id_t next) {
+    return (from == STATE_UHF_PASS && next == STATE_SBAND_PASS) || (from == STATE_SBAND_PASS && next == STATE_UHF_PASS) ||
+        (from == STATE_SBAND_PASS && next == STATE_LOW_POWER_IDLE);
+}
+
+// Logs the first violation of a rule only, so that a broken rule does not flood the log
+static void sweep_violation(uint32_t *const p_count, const char *const rule, state_id_t from, state_id_t got, uint32_t bits,
+                            power_override_t override) {
+    if (*p_count == 0) {
+        test_log("  %s: from state %d got %d (sweep bits 0x%03lx, override %d)\n", rule, from, got, (unsigned long)bits, override);
+    }
+    (*p_count)++;
+}
+
+static void test_states_sweep(void) {
+    uint32_t invalid = 0, bounce = 0, hub = 0, low_power = 0, pass_switch = 0;
+    for (uint32_t bits = 0; bits < (1u << NUM_SWEEP_BITS); bits++) {
+        // states.h: at most one pass type is pending at a time
+        if (sweep_has(bits, SWEEP_UHF_PASS) && sweep_has(bits, SWEEP_SBAND_PASS)) {
+            continue;
+        }
+        for (power_override_t override = AUTO; override < NUM_POWER_OVERRIDES; override++) {
+            const input_t in = sweep_input(bits, override);
+            // Restated from the power override's definition in states.h rather than taken from states.c
+            const bool power_low = override == FORCE_LOW || (override == AUTO && sweep_has(bits, SWEEP_BATTERY_LOW));
+
+            for (state_id_t from = 0; from < NUM_STATES; from++) {
+                const state_id_t next = mission_states[from].fetch_next_state(&in);
+                if (next >= NUM_STATES) {
+                    sweep_violation(&invalid, "next state is valid", from, next, bits, override);
+                    continue;
+                }
+                if (from != STATE_IDLE && next != from && next != STATE_IDLE && !spoke_to_spoke_allowed(from, next)) {
+                    sweep_violation(&hub, "every state returns through idle (hub and spoke)", from, next, bits, override);
+                }
+                // With nothing changed, the next state must not send us straight back: the task manager would switch
+                // between the two on every loop, suspending and resuming their tasks each time
+                if (next != from) {
+                    const state_id_t back = mission_states[next].fetch_next_state(&in);
+                    if (back == from) {
+                        sweep_violation(&bounce, "no bouncing between two states", from, next, bits, override);
+                    }
+                }
+            }
+
+            const state_id_t from_idle = mission_states[STATE_IDLE].fetch_next_state(&in);
+            const state_id_t from_low = mission_states[STATE_LOW_POWER_IDLE].fetch_next_state(&in);
+            const state_id_t from_uhf = mission_states[STATE_UHF_PASS].fetch_next_state(&in);
+            const state_id_t from_sband = mission_states[STATE_SBAND_PASS].fetch_next_state(&in);
+            const state_id_t from_picture = mission_states[STATE_PICTURE_CAPTURE].fetch_next_state(&in);
+
+            if (power_low && from_idle != STATE_LOW_POWER_IDLE) {
+                sweep_violation(&low_power, "low power: idle goes to low power", STATE_IDLE, from_idle, bits, override);
+            }
+            if (power_low && from_sband != STATE_LOW_POWER_IDLE) {
+                sweep_violation(&low_power, "low power: sband pass ends", STATE_SBAND_PASS, from_sband, bits, override);
+            }
+            if (power_low && from_picture != STATE_IDLE) {
+                sweep_violation(&low_power, "low power: picture capture goes back to idle", STATE_PICTURE_CAPTURE, from_picture, bits,
+                                override);
+            }
+            if ((from_low == STATE_LOW_POWER_IDLE) != power_low) {
+                sweep_violation(&low_power, "low power: stays exactly while power is low", STATE_LOW_POWER_IDLE, from_low, bits, override);
+            }
+
+            if (in.sband_pass_pending && from_uhf != STATE_SBAND_PASS) {
+                sweep_violation(&pass_switch, "uhf pass: switches straight to sband", STATE_UHF_PASS, from_uhf, bits, override);
+            }
+            if (in.uhf_pass_pending && from_uhf != STATE_UHF_PASS) {
+                sweep_violation(&pass_switch, "uhf pass: stays while pending", STATE_UHF_PASS, from_uhf, bits, override);
+            }
+            if (!power_low && in.uhf_pass_pending && from_sband != STATE_UHF_PASS) {
+                sweep_violation(&pass_switch, "sband pass: switches straight to uhf", STATE_SBAND_PASS, from_sband, bits, override);
+            }
+            if (!power_low && in.sband_pass_pending && from_sband != STATE_SBAND_PASS) {
+                sweep_violation(&pass_switch, "sband pass: stays while pending", STATE_SBAND_PASS, from_sband, bits, override);
+            }
+            if ((in.uhf_pass_pending || in.sband_pass_pending) && from_picture != STATE_IDLE) {
+                sweep_violation(&pass_switch, "picture: a pass sends it back to idle", STATE_PICTURE_CAPTURE, from_picture, bits, override);
+            }
+        }
+    }
+    PVDX_ASSERT_MSG(invalid == 0, "states sweep: every next state is valid\n");
+    PVDX_ASSERT_MSG(bounce == 0, "states sweep: no two states send each other back and forth\n");
+    PVDX_ASSERT_MSG(hub == 0, "states sweep: every state returns through idle\n");
+    PVDX_ASSERT_MSG(low_power == 0, "states sweep: low power rules\n");
+    PVDX_ASSERT_MSG(pass_switch == 0, "states sweep: pass rules\n");
+}
+
+void test_states_transitions(void) {
+    test_log("----- testing state machine transitions -----\n");
+    init_states();
+    // Calling a NULL fetch_next_state would fault, so stop if the table is broken
+    if (!test_states_table()) {
+        return;
+    }
+    test_states_transition_table();
+    test_states_sweep();
+}
+    #endif // TEST_STATES
 
 void test_float(void) {
     test_log("----- testing float -----\n");
