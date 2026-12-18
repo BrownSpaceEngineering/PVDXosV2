@@ -177,6 +177,25 @@ void test_spp(void) {
                     "sec_only secondary header\n");
     PVDX_ASSERT_MSG(view.data == &sec_only[sizeof(sec_only)], "sec_only data\n");
 
+    // Telecommand: the same octets as with_sec, but the 4 after the timestamp are the password, not boot_timestamp
+    uint8_t tc_sec[sizeof(with_sec)];
+    memcpy(tc_sec, with_sec, sizeof(with_sec));
+    tc_sec[0] |= 0x10;
+    err = spp_packet_parse(&view, tc_sec, sizeof(tc_sec));
+    PVDX_ASSERT_MSG(!err && view.secondary_header.timestamp == 0x01020304 && view.secondary_header.boot_timestamp == 0 &&
+                        memcmp(view.secondary_header.password, &with_sec[10], SPP_SECONDARY_HEADER_PASSWORD_SIZE) == 0 &&
+                        memcmp(view.secondary_header.callsign, "BSEBSE", SPP_SECONDARY_HEADER_CALLSIGN_SIZE) == 0,
+                    "tc_sec secondary header\n");
+
+    // Serializing what was parsed gives back the same octets, for both layouts
+    uint8_t out[sizeof(with_sec)];
+    size_t out_len = 0;
+    err = spp_packet_serialize(&view.header, &view.secondary_header, view.data, 3, out, sizeof(out), &out_len);
+    PVDX_ASSERT_MSG(!err && out_len == sizeof(tc_sec) && memcmp(out, tc_sec, sizeof(tc_sec)) == 0, "telecommand round trip\n");
+    err = spp_packet_parse(&view, with_sec, sizeof(with_sec)) ||
+        spp_packet_serialize(&view.header, &view.secondary_header, view.data, 3, out, sizeof(out), &out_len);
+    PVDX_ASSERT_MSG(!err && out_len == sizeof(with_sec) && memcmp(out, with_sec, sizeof(with_sec)) == 0, "telemetry round trip\n");
+
     // Bytes after the end given by the packet data length field are ignored
     uint8_t padded[sizeof(with_sec) + 4] = {0};
     memcpy(padded, with_sec, sizeof(with_sec));
@@ -218,6 +237,10 @@ void test_cfdp(void) {
 
     test_log("entity_id_len: %d\n", header.entity_id_len);
     PVDX_ASSERT(header.entity_id_len == 1 && "entity_id_len");
+
+    // 8-byte entity IDs don't fit in a uint32_t (and used to wrap the 3-bit length to 0)
+    uint8_t raw_header_id8[4 + 8 + 1 + 8] = {0x20, 0x00, 0x00, 0x70};
+    PVDX_ASSERT(cfdp_pdu_header_parse(raw_header_id8, sizeof(raw_header_id8), &header) < 0 && "8-byte entity id rejected");
 
     test_log("cfdp header parse error (too short) test:\n");
     ret = cfdp_pdu_header_parse(raw_header, 3, &header);
@@ -309,6 +332,14 @@ void test_cfdp(void) {
 
     test_log("cfdp fin filestore response len: %u\n", fin.filestore_responses.len);
     PVDX_ASSERT(fin.filestore_responses.len == 0 && "finished filestore resp len");
+
+    // finished with no filestore response TLV, which is optional
+    test_log("cfdp fin without filestore tlv parse test:\n");
+    uint8_t raw_fin_bare[] = {0x03};
+    ret = cfdp_pdu_finished_parse(raw_fin_bare, sizeof(raw_fin_bare), &fin);
+    test_log("return value: %d\n", ret);
+    PVDX_ASSERT(ret == 1 && "bare finished parse return");
+    PVDX_ASSERT(fin.condition_code == CFDP_COND_NOERROR && fin.filestore_responses.len == 0 && "bare finished fields");
 
     // finished error
     test_log("cfdp fin error parse test:\n");
