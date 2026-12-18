@@ -51,14 +51,16 @@ static bool stxg2_step_ok(stxg2_step_fn_t step) {
 }
 
 /**
- * \brief Polls addr until (value & mask) == expected
+ * \brief Polls addr until (value & mask) == expected, running step before each wait
  *
  * A failed read counts as not ready. The radio does not answer I2C while it changes mode.
  *
  * \param last_value Last value read or NULL.
- * \returns ERROR_NOT_READY on timeout, or the read error if all reads failed
+ * \param step run before each wait, so a caller can stop within one poll. Can be NULL
+ * \returns ERROR_NOT_READY on timeout or if step asked to stop, or the read error if all reads failed
  */
-static status_t stxg2_poll_reg(uint16_t addr, uint32_t mask, uint32_t expected, uint32_t timeout_ms, uint32_t *last_value) {
+static status_t stxg2_poll_reg_step(uint16_t addr, uint32_t mask, uint32_t expected, uint32_t timeout_ms, uint32_t *last_value,
+                                    stxg2_step_fn_t step) {
     uint32_t value = 0;
     status_t read_result = ERROR_NOT_READY;
     bool read_succeeded = false;
@@ -73,6 +75,9 @@ static status_t stxg2_poll_reg(uint16_t addr, uint32_t mask, uint32_t expected, 
                 return SUCCESS;
             }
         }
+        if (!stxg2_step_ok(step)) {
+            return ERROR_NOT_READY;
+        }
         os_delay_ms(STXG2_POLL_MS);
     }
     if (!read_succeeded) {
@@ -80,6 +85,10 @@ static status_t stxg2_poll_reg(uint16_t addr, uint32_t mask, uint32_t expected, 
         return read_result;
     }
     return ERROR_NOT_READY;
+}
+
+static status_t stxg2_poll_reg(uint16_t addr, uint32_t mask, uint32_t expected, uint32_t timeout_ms, uint32_t *last_value) {
+    return stxg2_poll_reg_step(addr, mask, expected, timeout_ms, last_value, NULL);
 }
 
 /**
@@ -335,19 +344,24 @@ void stxg2_power_off(void) {
 }
 
 /**
- * \brief Sets mode and checks for mode transition (USM 9.2.5.1)
+ * \brief stxg2_set_mode(), running step before each wait of the busy and mode-change polls (each up to
+ * STXG2_MODE_TIMEOUT_MS), so the caller can stop it within one poll rather than waiting out ~4 s
  *
- * \returns ERROR_PROCESSING_FAILED on mode error, ERROR_NOT_READY on timeout
+ * \returns ERROR_NOT_READY if step asked to stop. The mode may already have been written then, so the radio can be
+ * mid-change: the caller should power it off
  */
-status_t stxg2_set_mode(stxg2_mode_t mode) {
+static status_t stxg2_set_mode_step(stxg2_mode_t mode, stxg2_step_fn_t step) {
     if (device_disabled(SBAND_ID)) {
         return SUCCESS;
     }
-    ret_err_status(stxg2_poll_reg(REG_MODE, MODE_BUSY, 0, STXG2_MODE_TIMEOUT_MS, NULL), "stxg2: mode busy\n");
+    ret_err_status(stxg2_poll_reg_step(REG_MODE, MODE_BUSY, 0, STXG2_MODE_TIMEOUT_MS, NULL, step), "stxg2: mode busy\n");
     ret_err_status(stxg2_write_reg(REG_MODE, (uint32_t)mode), "stxg2: mode write failed\n");
 
     uint32_t value = 0;
     for (uint32_t waited = 0; waited <= STXG2_MODE_TIMEOUT_MS; waited += STXG2_POLL_MS) {
+        if (!stxg2_step_ok(step)) {
+            return ERROR_NOT_READY;
+        }
         // The radio does not answer I2C during the switch
         if (stxg2_read_reg(REG_MODE, &value) != SUCCESS) {
             os_delay_ms(STXG2_POLL_MS);
@@ -364,6 +378,15 @@ status_t stxg2_set_mode(stxg2_mode_t mode) {
     }
     warning("stxg2: timeout changing to mode %u (MODE = 0x%08lx)\n", (unsigned)mode, (unsigned long)value);
     return ERROR_NOT_READY;
+}
+
+/**
+ * \brief Sets mode and checks for mode transition (USM 9.2.5.1)
+ *
+ * \returns ERROR_PROCESSING_FAILED on mode error, ERROR_NOT_READY on timeout
+ */
+status_t stxg2_set_mode(stxg2_mode_t mode) {
+    return stxg2_set_mode_step(mode, NULL);
 }
 
 /**
@@ -779,8 +802,10 @@ status_t stxg2_request_retransmit(uint32_t packet_id, uint8_t count) {
  * TODO: confirm in the USM (sections on the crossbar and Transmit mode, 9.2.8.7 and 12.x) that SPI can feed the encoder
  * in Transmit mode. Only memory read -> encoder (stxg2_downlink_begin(), USM 12.1.3) is documented in this driver so far
  *
- * \param step run between the blocking steps (mode changes, RF lock), each up to STXG2_MODE_TIMEOUT_MS. Can be NULL
- * \returns ERROR_NOT_READY if step asked to stop. The radio is left in Config mode on any failure
+ * \param step run between the blocking steps and on every poll inside them (mode changes, RF lock), so a caller can
+ *             stop within one poll. Can be NULL
+ * \returns ERROR_NOT_READY if step asked to stop: the radio may then be mid mode change, so the caller should power it
+ *          off. On any other failure the radio is left in Config mode
  */
 status_t stxg2_stream_begin(uint32_t freq_khz, uint32_t sym_rate_ksps, uint8_t modcod, uint8_t power_dbm, stxg2_step_fn_t step) {
     if (device_disabled(SBAND_ID)) {
@@ -790,7 +815,7 @@ status_t stxg2_stream_begin(uint32_t freq_khz, uint32_t sym_rate_ksps, uint8_t m
         warning("stxg2: stream requested during a store session or stream\n");
         return ERROR_NOT_READY;
     }
-    ret_err_status(stxg2_set_mode(STXG2_MODE_CONFIG), "stxg2: config mode failed\n");
+    ret_err_status(stxg2_set_mode_step(STXG2_MODE_CONFIG, step), "stxg2: config mode failed\n");
     if (!stxg2_step_ok(step)) {
         return ERROR_NOT_READY;
     }
@@ -804,20 +829,21 @@ status_t stxg2_stream_begin(uint32_t freq_khz, uint32_t sym_rate_ksps, uint8_t m
 
     // Lock RF before the PA turns on
     uint32_t rf_status = 0;
-    if (stxg2_poll_reg(REG_RF_STATUS, RF_STATUS_LOCKED, RF_STATUS_LOCKED, STXG2_MODE_TIMEOUT_MS, &rf_status) != SUCCESS) {
+    if (stxg2_poll_reg_step(REG_RF_STATUS, RF_STATUS_LOCKED, RF_STATUS_LOCKED, STXG2_MODE_TIMEOUT_MS, &rf_status, step) != SUCCESS) {
         warning("stxg2: RF synthesizers not locked (RF_STAT = 0x%lx)\n", (unsigned long)rf_status);
         return ERROR_NOT_READY;
     }
     if (!stxg2_step_ok(step)) {
         return ERROR_NOT_READY;
     }
-    ret_err_status(stxg2_set_mode(STXG2_MODE_TRANSMIT), "stxg2: transmit mode failed\n");
+    ret_err_status(stxg2_set_mode_step(STXG2_MODE_TRANSMIT, step), "stxg2: transmit mode failed\n");
 
     // Framer must still be off
     status_t result = stxg2_disable_framer();
     if (result != SUCCESS) {
         warning("stxg2: stream start failed, leaving transmit mode\n");
-        (void)stxg2_set_mode(STXG2_MODE_CONFIG);
+        // Returns at once if the caller has asked to stop: it powers the radio off instead
+        (void)stxg2_set_mode_step(STXG2_MODE_CONFIG, step);
         return result;
     }
     store_words_sent = 0;
