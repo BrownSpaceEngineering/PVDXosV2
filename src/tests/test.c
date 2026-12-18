@@ -25,6 +25,7 @@
 #include "os_delay.h"
 #include "states.h"
 #include "telemetry/telemetry.h"
+#include "tests/test_jpeg.h"
 #include "tests/test_pusp.h"
 #include "tests/test_sband.h"
 
@@ -94,6 +95,9 @@ void tests_run(void) {
     #endif
     #ifdef TEST_SBAND
     test_sband();
+    #endif
+    #ifdef TEST_JPEG
+    test_jpeg();
     #endif
     test_log("test results: %d/%d passed", tests_passed, tests_total);
 }
