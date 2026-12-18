@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "globals.h"
+
 // An uplink is a file received with CFDP (so it has no SPP headers): a 16-byte preamble followed by n_cmds commands
 //   preamble: callsign (6) | message_size (4) | n_cmds (2) | timestamp (4)
 //   command:  type (2) | data size (4) | data (data size)
@@ -14,8 +16,6 @@
 
 #define UPLINK_PREAMBLE_SIZE 16
 #define UPLINK_CMD_HEADER_SIZE 6
-#define UPLINK_CALLSIGN_LENGTH 6
-#define UPLINK_CALLSIGN "PVDXGS" // TODO: replace with actual callsign.
 
 #define UPLINK_MAX_CMDS 16
 #define UPLINK_DISPLAY_BITMAP_SIZE 8192 // 256 x 64 pixels, 4 bits (16 levels) each
@@ -120,7 +120,7 @@ typedef struct {
 } uplink_parsed_cmd_t;
 
 typedef struct {
-    char callsign[UPLINK_CALLSIGN_LENGTH]; // not NULL-terminated
+    char callsign[CALLSIGN_LENGTH]; // not NULL-terminated
     uint32_t message_size;                 // bytes after the preamble
     uint16_t n_cmds;
     uint32_t timestamp; // when the uplink was sent
@@ -132,7 +132,7 @@ typedef struct {
  *
  * - No copy (on success, each command's data points into buf, so buf must outlive packet)
  * - Bytes in buf past the end given by message_size are ignored
- * - Rejects the uplink if the callsign isn't UPLINK_CALLSIGN, if message_size runs past len, if there are more
+ * - Rejects the uplink if the callsign isn't GROUND_CALLSIGN, if message_size runs past len, if there are more
  *   than UPLINK_MAX_CMDS commands, if a command is unknown, has the wrong data size for its type or has invalid
  *   data, or if the commands don't exactly fill message_size
  *
