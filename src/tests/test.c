@@ -28,6 +28,10 @@
 #include "tests/test_pusp.h"
 #include "tests/test_sband.h"
 
+// GROUND_CALLSIGN's 6 characters, to start an uplink with
+#define GROUND_CALLSIGN_BYTES                                                                                                  \
+    GROUND_CALLSIGN[0], GROUND_CALLSIGN[1], GROUND_CALLSIGN[2], GROUND_CALLSIGN[3], GROUND_CALLSIGN[4], GROUND_CALLSIGN[5]
+
 // src/Makefile only compiles src/tests into `make test` builds. The UNITTEST guard stays as a backstop, since the tests
 // use hooks (test_mem, uslp_test_last_frame) that only unit test builds have. Which tests run is chosen in tests_run();
 // the linker drops the rest.
@@ -1205,9 +1209,9 @@ void test_telemetry_setters(void) {
                     "state inputs packed as bits\n");
 
     test_log("telemetry call site tests:\n");
-    // An uplink with no commands ("PVDXGS", message size 0, 0 commands, timestamp 0x0A0B0C0D) records its timestamp;
+    // An uplink with no commands (GROUND_CALLSIGN, message size 0, 0 commands, timestamp 0x0A0B0C0D) records its timestamp;
     // one from another callsign doesn't. No commands, so nothing is enqueued before the scheduler starts
-    static uint8_t uplink[] = {'P', 'V', 'D', 'X', 'G', 'S', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x0C, 0x0D};
+    static uint8_t uplink[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x0C, 0x0D};
     uplink_commands_dispatch(uplink, sizeof(uplink));
     uplink[0] = 'X';
     uplink[15] = 0xFF;
@@ -1244,13 +1248,13 @@ void test_uplink_parse(void) {
     test_log("----- testing uplink parse -----\n");
 
     // Uplinks below were generated with Python's struct module, independently of uplink_parse.c.
-    // Each is an uplink file as CFDP hands it over (no SPP headers), with a preamble with callsign "PVDXGS" and
+    // Each is an uplink file as CFDP hands it over (no SPP headers), with a preamble with callsign GROUND_CALLSIGN and
     // timestamp 0x01020304
 
     // Seven commands: take IV curve with sampling resolution 64, kepler coefficients {97.5, 120.25, 2^-10, -45.5, 270,
     // 15.0625}, ADCS parameters (epoch JD 2461357.25, {3.75, -0.5, 0.15625, 1, -2.5, 15.0625}, B* 2^-13), enable device 8
     // (display), reboot 1, send photo -2, transmit on/off 0
-    uint8_t multi[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x73, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00,
+    uint8_t multi[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x73, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00,
                        0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x18, 0x42, 0xC3, 0x00, 0x00, 0x42, 0xF0,
                        0x80, 0x00, 0x3A, 0x80, 0x00, 0x00, 0xC2, 0x36, 0x00, 0x00, 0x43, 0x87, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x00,
                        0x0B, 0x00, 0x00, 0x00, 0x24, 0x41, 0x42, 0xC7, 0x56, 0xA0, 0x00, 0x00, 0x00, 0x40, 0x70, 0x00, 0x00, 0xBF, 0x00,
@@ -1263,7 +1267,7 @@ void test_uplink_parse(void) {
     test_log("uplink parse test:\n");
     err = uplink_packet_parse(&packet, multi, sizeof(multi));
     PVDX_ASSERT_MSG(!err, "multi parse\n");
-    PVDX_ASSERT_MSG(memcmp(packet.callsign, UPLINK_CALLSIGN, UPLINK_CALLSIGN_LENGTH) == 0, "multi callsign\n");
+    PVDX_ASSERT_MSG(memcmp(packet.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) == 0, "multi callsign\n");
     PVDX_ASSERT_MSG(packet.message_size == sizeof(multi) - UPLINK_PREAMBLE_SIZE, "multi message_size excludes preamble\n");
     PVDX_ASSERT_MSG(packet.n_cmds == 7, "multi n_cmds\n");
     PVDX_ASSERT_MSG(packet.timestamp == 0x01020304, "multi timestamp\n");
@@ -1301,18 +1305,18 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(!uplink_packet_parse(&packet, padded, sizeof(padded)), "trailing bytes accepted\n");
 
     // No commands at all
-    uint8_t empty[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04};
+    uint8_t empty[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04};
     err = uplink_packet_parse(&packet, empty, sizeof(empty));
     PVDX_ASSERT_MSG(!err && packet.n_cmds == 0, "no commands\n");
 
     // One set unix time command, 1795000000
-    uint8_t unix_time[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x01,
+    uint8_t unix_time[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x01,
                            0x02, 0x03, 0x04, 0x00, 0x09, 0x00, 0x00, 0x00, 0x04, 0x6A, 0xFD, 0x86, 0xC0};
     err = uplink_packet_parse(&packet, unix_time, sizeof(unix_time));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_UNIX_TIME && packet.cmds[0].args.unix_time == 1795000000u, "unix time\n");
 
     // One set ADCS opmode command, detumble only (1)
-    uint8_t opmode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+    uint8_t opmode[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                         0x01, 0x02, 0x03, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01};
     err = uplink_packet_parse(&packet, opmode, sizeof(opmode));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_ADCS_OP_MODE && packet.cmds[0].args.adcs_op_mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY,
@@ -1321,7 +1325,7 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, opmode, sizeof(opmode)), "unknown adcs opmode rejected\n");
 
     // One set power mode command, FORCE_HIGH (2)
-    uint8_t pwr_mode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+    uint8_t pwr_mode[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                           0x01, 0x02, 0x03, 0x04, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02};
     err = uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_PWR_MODE && packet.cmds[0].args.power_mode == FORCE_HIGH, "power mode\n");
@@ -1329,14 +1333,14 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode)), "unknown power mode rejected\n");
 
     // One send IV curve command, whose one byte of data has no meaning
-    uint8_t send_iv[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01,
+    uint8_t send_iv[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01,
                          0x01, 0x02, 0x03, 0x04, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00};
     err = uplink_packet_parse(&packet, send_iv, sizeof(send_iv));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SEND_IV_CURVE && packet.cmds[0].data_size == 1, "send IV curve\n");
 
     // One update display command with an 8192-byte bitmap. Only the headers were generated; the bitmap is filled in here
     test_log("uplink display test:\n");
-    uint8_t display_header[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x20, 0x06, 0x00,
+    uint8_t display_header[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x20, 0x06, 0x00,
                                 0x01, 0x01, 0x02, 0x03, 0x04, 0x00, 0x01, 0x00, 0x00, 0x20, 0x00};
     static uint8_t display[sizeof(display_header) + UPLINK_DISPLAY_BITMAP_SIZE];
     memcpy(display, display_header, sizeof(display_header));
@@ -1381,21 +1385,21 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad, sizeof(bad)), "unknown command rejected\n");
 
     // Preamble cut off after the message size
-    uint8_t short_preamble[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x00};
+    uint8_t short_preamble[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x00};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, short_preamble, sizeof(short_preamble)), "short preamble rejected\n");
 
     // Take IV curve command with 2 bytes of data instead of 4
-    uint8_t bad_size[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+    uint8_t bad_size[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                           0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x40};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_size, sizeof(bad_size)), "wrong command data size rejected\n");
 
     // Enable device 12, which is NUM_DEVICES
-    uint8_t bad_device[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
+    uint8_t bad_device[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
                             0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x0C, 0x01};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device, sizeof(bad_device)), "unknown device rejected\n");
 
     // Device 8 (display) set to state 2, which is neither enabled nor disabled
-    uint8_t bad_device_state[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
+    uint8_t bad_device_state[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
                                   0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x02};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device_state, sizeof(bad_device_state)), "unknown device state rejected\n");
 }
