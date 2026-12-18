@@ -249,7 +249,7 @@ static void uhf_build(link_packet_t *pkt, link_type_t type, uint32_t seq, const 
     memset(pkt, 0, sizeof(*pkt));
     const size_t payload_len = payload ? strnlen(payload, LINK_MAX_PAYLOAD) : 0;
     pkt->length = LINK_LENGTH_FIELD(payload_len);
-    memcpy(pkt->callsign, LINK_CALLSIGN, sizeof(pkt->callsign));
+    memcpy(pkt->callsign, SAT_CALLSIGN, sizeof(pkt->callsign));
     pkt->ver_ssid = LINK_VER_SSID(LINK_VERSION, LINK_SSID_AT86);
     pkt->seq = seq;
     pkt->type = (uint8_t)type;
@@ -424,7 +424,7 @@ static bool uhf_start(void) {
     }
     memset(&uhf_stats, 0, sizeof(uhf_stats));
     uhf_time_init();
-    info("uhf: setting up MR-FSK radio (%lu Hz, power %d, call sign %s)\n", (unsigned long)UHF_FREQ_HZ, UHF_TX_POWER, LINK_CALLSIGN);
+    info("uhf: setting up MR-FSK radio (%lu Hz, power %d, call sign %s)\n", (unsigned long)UHF_FREQ_HZ, UHF_TX_POWER, SAT_CALLSIGN);
     if (!uhf_setup()) {
         warning("uhf: setup failed, skipping the UHF step\n");
         at86rf215_set_cmd(&uhf_dev, AT86RF215_CMD_RF_TRXOFF, AT86RF215_RF09);

@@ -87,8 +87,7 @@ static flash_ecc_t flash_ecc_check(uint32_t address, uint32_t size) {
     }
 
     boot_record->ecc_last_err = eccerr;
-    uint32_t error_address = (eccerr & NVMCTRL_ECCERR_ADDR_Msk) >> NVMCTRL_ECCERR_ADDR_Pos;
-    if (error_address - address >= size) { // Unsigned: also catches addresses below the range.
+    if (!flash_ecc_error_in_range(eccerr, address, size)) {
         return FLASH_ECC_NONE;
     }
     return (eccerr & (NVMCTRL_ECCERR_TYPEL_DUAL | NVMCTRL_ECCERR_TYPEH_DUAL)) != 0u ? FLASH_ECC_DUAL : FLASH_ECC_SINGLE;

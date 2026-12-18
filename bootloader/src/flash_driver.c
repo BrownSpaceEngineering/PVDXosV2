@@ -227,11 +227,36 @@ bool flash_read_bootloader_block(uint32_t address, uint8_t *data) {
         memcpy(data + offset, &word, sizeof(word));
     }
     __DSB();
-    uint32_t ecc_status = get_eccerr_status();
-    bool okay = (ecc_status & (NVMCTRL_ECCERR_TYPEL_Msk | NVMCTRL_ECCERR_TYPEH_Msk)) == 0u;
+    bool okay = !flash_ecc_error_in_range(get_eccerr_status(), address, FLASH_STAGE2_SIZE);
     bootloader_access_end(state);
     __set_PRIMASK(primask);
     return okay;
+}
+
+bool flash_bootloader_block_matches(uint32_t address, const uint8_t *data) {
+    if (!bootloader_address_valid(address) || data == NULL) {
+        return false;
+    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    flash_access_state_t state = bootloader_access_begin();
+    const volatile uint32_t *words = (const volatile uint32_t *)address;
+    bool matches = true;
+    for (uint32_t offset = 0; matches && offset < FLASH_STAGE2_SIZE; offset += sizeof(uint32_t)) {
+        uint32_t word;
+        memcpy(&word, data + offset, sizeof(word));
+        matches = words[offset / sizeof(uint32_t)] == word;
+    }
+    __DSB();
+    // A dual error is not corrected, so its data can't be trusted even if it happens to match.
+    uint32_t ecc_status = get_eccerr_status();
+    if (flash_ecc_error_in_range(ecc_status, address, FLASH_STAGE2_SIZE) &&
+        (ecc_status & (NVMCTRL_ECCERR_TYPEL_DUAL | NVMCTRL_ECCERR_TYPEH_DUAL)) != 0u) {
+        matches = false;
+    }
+    bootloader_access_end(state);
+    __set_PRIMASK(primask);
+    return matches;
 }
 
 bool flash_program_bootloader_block(uint32_t address, const uint8_t *data) {
@@ -250,8 +275,7 @@ bool flash_program_bootloader_block(uint32_t address, const uint8_t *data) {
     if (okay) {
         okay = flash_unlock_address(address) && program_unlocked_bootloader_block(address, data);
     }
-    uint32_t ecc_status = get_eccerr_status();
-    okay = okay && (ecc_status & (NVMCTRL_ECCERR_TYPEL_Msk | NVMCTRL_ECCERR_TYPEH_Msk)) == 0u;
+    okay = okay && !flash_ecc_error_in_range(get_eccerr_status(), address, FLASH_STAGE2_SIZE);
     if (was_locked && !nvm_command(region_address, NVMCTRL_CTRLB_CMD_LR)) {
         okay = false;
     }
@@ -264,4 +288,12 @@ bool flash_program_bootloader_block(uint32_t address, const uint8_t *data) {
 
 uint32_t get_eccerr_status(void) {
     return (uint32_t)hri_nvmctrl_read_ECCERR_reg(NVMCTRL);
+}
+
+bool flash_ecc_error_in_range(uint32_t eccerr, uint32_t address, uint32_t size) {
+    if ((eccerr & (NVMCTRL_ECCERR_TYPEL_Msk | NVMCTRL_ECCERR_TYPEH_Msk)) == 0u) {
+        return false;
+    }
+    uint32_t error_address = (eccerr & NVMCTRL_ECCERR_ADDR_Msk) >> NVMCTRL_ECCERR_ADDR_Pos;
+    return error_address - address < size; // Unsigned: also rules out addresses below the range.
 }
