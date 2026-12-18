@@ -1242,7 +1242,7 @@ void test_uplink_parse(void) {
     test_log("uplink parse test:\n");
     err = uplink_packet_parse(&packet, multi, sizeof(multi));
     PVDX_ASSERT_MSG(!err, "multi parse\n");
-    PVDX_ASSERT_MSG(memcmp(packet.callsign, UPLINK_CALLSIGN, UPLINK_CALLSIGN_LENGTH) == 0, "multi callsign\n");
+    PVDX_ASSERT_MSG(memcmp(packet.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) == 0, "multi callsign\n");
     PVDX_ASSERT_MSG(packet.message_size == sizeof(multi) - UPLINK_PREAMBLE_SIZE, "multi message_size excludes preamble\n");
     PVDX_ASSERT_MSG(packet.n_cmds == 7, "multi n_cmds\n");
     PVDX_ASSERT_MSG(packet.timestamp == 0x01020304, "multi timestamp\n");

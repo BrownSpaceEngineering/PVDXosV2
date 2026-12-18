@@ -5,7 +5,6 @@
 
 #include "globals.h"
 
-#define LINK_CALLSIGN SAT_CALLSIGN
 #define LINK_VERSION 1
 #define LINK_SSID_AT86 1
 #define LINK_SSID_HACKRF 2

@@ -44,7 +44,7 @@ Open items for CFDP, radio, and integration. UHF hardware/RF items are listed in
 - `SET_KEPLER_COEFF` is ignored (ADCS takes a TLE).
 - IV sampling resolution is RAM-only (resets to 64); decide whether to save it to MRAM.
 - The ground isn't told when a command fails.
-- Real callsign: `UPLINK_CALLSIGN` (`uplink_parse.h:18`) and `radio_routing.c:111`.
+- Real callsign: `SAT_CALLSIGN` in `globals.h` is AC1VL, the ground station's, until the satellite has its own.
 
 ## S-band
 - RF settings are placeholders (`radio_routing.c`): 2450 MHz, 5 Msps, MODCOD 1, 27 dBm. The flatsat needs 14-20 dBm, which the driver rejects.
