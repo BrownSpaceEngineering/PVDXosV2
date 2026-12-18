@@ -16,6 +16,10 @@ void flash_disable_caches(void);
 void flash_enable_caches(void);
 bool flash_program_block(uint32_t address, const uint8_t *data);
 
+// True once the NVM controller has failed to become ready within its timeout. It stays set until the next reset (only
+// a reset clears a stuck controller), and every flash write fails at once while it is set.
+bool flash_nvm_timed_out(void);
+
 // Limited to aligned slots 0..8. The read returns false on either ECC error type.
 // Serialize NVM access; programming must execute from bank B or RAM.
 bool flash_read_bootloader_block(uint32_t address, uint8_t *data);

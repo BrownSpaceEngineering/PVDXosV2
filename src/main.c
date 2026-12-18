@@ -41,6 +41,7 @@
 #include "telemetry/telemetry.h"
 #include "tests/test.h"
 #include "watchdog_driver.h"
+#include "watchdog_task.h"
 
 #define BURN_WAIT_MINUTES 30
 #define BURN_ON_FOR_SECONDS 30
@@ -327,6 +328,14 @@ static void log_boot_record(void) {
             case BOOT_REPAIR_NO_IMAGE:
                 warning("Boot: flash repair skipped: MRAM holds no valid golden image\n");
                 break;
+            case BOOT_REPAIR_NVM_TIMEOUT:
+                warning("Boot: flash repair stopped: the NVM controller stopped responding, and stage 2 did not reset\n");
+                break;
+            case BOOT_REPAIR_SKIPPED_NVM_TIMEOUT:
+                warning(
+                    "Boot: flash repair skipped: the NVM controller stopped responding during the last two boots' repairs "
+                    "(stage 2 reset after each); next boot repairs again\n");
+                break;
             default:
                 warning("Boot: stage 2 did not record a repair result\n");
                 break;
@@ -341,6 +350,10 @@ void pvdx_main(void) {
 
     /* Initializes MCU, drivers and middleware */
     atmel_start_init();
+    // Stage 2 turns the watchdog on, but if every stage-2 copy failed its CRC, stage 1 started us with it still off
+    if (ensure_watchdog_enabled()) {
+        warning("Boot: hardware watchdog was off (stage 2 didn't run); turned it on with a 16 s period\n");
+    }
     // Turn all LEDs off: they light when high, and Atmel Start drives every LED pin high
     gpio_set_pin_level(LED_ORANGE1, false);
     gpio_set_pin_level(LED_ORANGE2, false);

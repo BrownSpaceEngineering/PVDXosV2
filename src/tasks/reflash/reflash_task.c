@@ -68,7 +68,8 @@ status_t reflash_bootloaders(void) {
         bool programmed = flash_program_bootloader_block(address, slot_buffer);
         taskEXIT_CRITICAL();
         if (!programmed || !flash_read_bootloader_block(address, slot_buffer) || !slot_crc_valid(slot_buffer, sizeof(slot_buffer))) {
-            warning("reflash: slot %u repair failed\n", (unsigned int)index);
+            warning("reflash: slot %u repair failed%s\n", (unsigned int)index,
+                    flash_nvm_timed_out() ? " (NVM controller stopped responding; no flash writes until the next reset)" : "");
             result = ERROR_WRITE_FAILED;
         } else {
             info("reflash: slot %u repaired and verified\n", (unsigned int)index);

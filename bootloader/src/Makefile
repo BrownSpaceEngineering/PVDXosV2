@@ -114,7 +114,7 @@ all: clean #Might as well clean before compiling the release build
 		OBJS="$(STAGE2_OBJS)" \
 		OBJS_AS_ARGS="$(STAGE2_OBJS_AS_ARGS)" \
 		DEPS_AS_ARGS="$(STAGE2_DEPS_AS_ARGS)" \
-		$(MAKE) -C $(CHILD_MAKEFILE_PATH) CFLAGS="$(CFLAGS)" LINKER_SCRIPT="../../src/bootloader_flash$$index.ld"; \
+		$(MAKE) -C $(CHILD_MAKEFILE_PATH) -f Makefile -f $(CURDIR)/build_rules.mk CFLAGS="$(CFLAGS)" LINKER_SCRIPT="../../src/bootloader_flash$$index.ld"; \
 		cp -f ../ASF/gcc/PVDXos_bootloader.bin ./bootloader$$index.bin; \
 		cp -f ../ASF/gcc/PVDXos_bootloader.elf ./bootloader$$index.elf; \
 	done

@@ -5,6 +5,7 @@
 #include "atmel_start.h"
 #include "hri_cmcc_d51.h"
 #include "hri_nvmctrl_d51.h"
+#include "peripheral_clk_config.h" // CONF_CPU_FREQUENCY
 #include "watchdog_driver.h"
 
 #define FLASH_LOCK_REGION_COUNT (32u)
@@ -14,10 +15,28 @@
     (NVMCTRL_INTFLAG_ADDRE | NVMCTRL_INTFLAG_PROGE | NVMCTRL_INTFLAG_LOCKE | NVMCTRL_INTFLAG_ECCSE | NVMCTRL_INTFLAG_ECCDE |               \
      NVMCTRL_INTFLAG_NVME | NVMCTRL_INTFLAG_SEESOVF)
 
-#define NVM_READY_TIMEOUT_CYCLES (120000u * 1000u)  // 120 MHz, 1000 ms
-                                                    // should be more than enough for one bootloader block
+// How long one NVM operation may take before the controller is considered stuck. A block erase, the slowest, takes
+// tens of ms (datasheet 54.12), so this leaves a wide margin.
+#define NVM_READY_TIMEOUT_MS (1000u)
+// In CPU cycles: CONF_CPU_FREQUENCY is the CPU clock of whichever build this is (12 MHz in both stage 2 and the OS)
+#define NVM_READY_TIMEOUT_CYCLES ((CONF_CPU_FREQUENCY / 1000u) * NVM_READY_TIMEOUT_MS)
+
+// Set once the controller fails to become ready, and kept until the next reset: a stuck NVM controller only recovers
+// with a reset, so every later wait gives up at once instead of spending another timeout on it
+static bool nvm_stuck = false;
+
+bool flash_nvm_timed_out(void) {
+    return nvm_stuck;
+}
 
 static bool nvm_wait_ready(void) {
+    if (nvm_stuck) {
+        return false;
+    }
+    // The timeout is measured with the DWT cycle counter, which a power-on reset stops and nothing in stage 2 starts
+    // otherwise. Without this a stuck controller would never time out, and this loop would pet the watchdog forever.
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     const uint32_t start = DWT->CYCCNT;
     uint32_t i = 0u;
     while ((uint32_t)(DWT->CYCCNT - start) < NVM_READY_TIMEOUT_CYCLES) {
@@ -29,15 +48,23 @@ static bool nvm_wait_ready(void) {
         }
     }
 
-    return hri_nvmctrl_get_STATUS_READY_bit(NVMCTRL);
+    if (hri_nvmctrl_get_STATUS_READY_bit(NVMCTRL)) {
+        return true;
+    }
+    nvm_stuck = true;
+    return false;
 }
 
 static bool nvm_command(uint32_t address, uint16_t command) {
-    nvm_wait_ready();
+    if (!nvm_wait_ready()) {
+        return false;
+    }
     hri_nvmctrl_clear_INTFLAG_reg(NVMCTRL, NVM_ERROR_FLAGS | NVMCTRL_INTFLAG_DONE);
     hri_nvmctrl_write_ADDR_reg(NVMCTRL, address);
     hri_nvmctrl_write_CTRLB_reg(NVMCTRL, command | NVMCTRL_CTRLB_CMDEX_KEY);
-    nvm_wait_ready();
+    if (!nvm_wait_ready()) {
+        return false;
+    }
 
     const uint16_t errors = hri_nvmctrl_read_INTFLAG_reg(NVMCTRL) & NVM_ERROR_FLAGS;
     if (errors != 0u) {
@@ -78,7 +105,9 @@ static bool flash_program_page(uint32_t address, const uint8_t *data) {
         flash_words[offset / sizeof(uint32_t)] = word;
     }
 
-    nvm_wait_ready();
+    if (!nvm_wait_ready()) {
+        return false;
+    }
     return nvm_command(address, NVMCTRL_CTRLB_CMD_WP);
 }
 
@@ -97,7 +126,8 @@ void flash_enable_caches(void) {
 }
 
 static bool program_unlocked_bootloader_block(uint32_t address, const uint8_t *data) {
-    for (uint32_t attempt = 0; attempt < FLASH_PROGRAM_ATTEMPTS; attempt++) {
+    // A stuck controller (flash_nvm_timed_out()) won't recover by retrying, only with a reset
+    for (uint32_t attempt = 0; attempt < FLASH_PROGRAM_ATTEMPTS && !nvm_stuck; attempt++) {
         if (!flash_erase_block(address)) {
             continue;
         }
@@ -122,7 +152,8 @@ bool flash_program_block(uint32_t address, const uint8_t *data) {
         return false;
     }
 
-    for (uint32_t attempt = 0; attempt < FLASH_PROGRAM_ATTEMPTS; attempt++) {
+    // A stuck controller (flash_nvm_timed_out()) won't recover by retrying, only with a reset
+    for (uint32_t attempt = 0; attempt < FLASH_PROGRAM_ATTEMPTS && !nvm_stuck; attempt++) {
         if (!flash_erase_block(address)) {
             continue;
         }
