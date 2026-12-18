@@ -314,6 +314,11 @@ static void handle_eof_pdu(cfdp_transaction_t *txn, const uint8_t *pdu_data, uin
         return;
     }
 
+    if (eof.filesize > CFDP_FILE_BUFF_SZ) {
+        info("disregarding eof with file size larger than max buffer size: %lu\n", eof.filesize);
+        return;
+    }
+
     txn->file_size = eof.filesize;
     txn->expected_checksum = eof.checksum;
     reset_timer(cfdp_mem.inactivity_timer_handle);
@@ -569,6 +574,10 @@ void cfdp_process_pdu(uint8_t *raw, size_t sz, uint8_t vcid) {
     if (header.pdu_type == 0) {
         dir_code = raw[header_size];
         pdu_data++;
+        if (pdu_data_sz == 0) {
+            info("pdu too short, no directive code!");
+            return;
+        }
         pdu_data_sz--;
     }
 
