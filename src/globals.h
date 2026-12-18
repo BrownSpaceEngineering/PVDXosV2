@@ -23,8 +23,8 @@
 // it too.
 // #define BURN_SEQUENCE
 
-// Uncomment to let the burn sequence actually fire the burn wire once the wait is over. Left commented out, the wait and
-// its MRAM record still run, but the burn pin is never driven and the burn is never recorded as done.
+// Uncomment to arm the burn sequence in main.c (deploy wait, charge wait, firings). Left commented out, bench boots skip
+// it and write only boot_count to the burn record in MRAM, leaving its waits, firings and burned flag as they were.
 // #define BURN_SEQUENCE_FIRE_BURN_WIRE
 
 // Uncomment to make the burn sequence's startup camera check also capture a picture over RTT channel 2

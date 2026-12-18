@@ -27,6 +27,7 @@
 #include "mram_driver.h"
 
 #define MRAM_CHIP_SIZE (0x100000u) // EM008LX: 8 Mb
+#define MRAM_CHIP_COUNT 3u         // Numbered 1 to MRAM_CHIP_COUNT, as in mram_status_t
 
 #define MRAM_OS_START (0x093000u) // First address PVDXos may use
 
@@ -65,6 +66,11 @@ mram_status_t mram_map_status(void);
 // back to the other chip. Writes go to every healthy chip, and return false only if some page reached none of them.
 bool mram_region_read(mram_region_t region, uint32_t offset, void *data, uint32_t size);
 bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, uint32_t size);
+
+// Zeroes all of `region` on each chip in turn and reads it back, so any record in it fails mram_record_load(). Returns
+// each chip's result as an mram_status_t: MRAM_STATE_OK if its region now reads back as zeros, MRAM_STATE_FAILED if
+// the chip was already failed or its write or read-back failed. For the pre-flight wipe build (main.c, WIPE_BURN_RECORD).
+mram_status_t mram_region_erase(mram_region_t region);
 
 // Checks data read from MRAM (e.g. against its stored CRC). Returns true if the data is good.
 typedef bool (*mram_copy_check_t)(const void *data, uint32_t size);

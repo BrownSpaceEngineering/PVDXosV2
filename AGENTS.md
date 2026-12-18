@@ -102,7 +102,15 @@ PVDXos, with every MRAM user skipping its reads and writes under
 plant (`src/tasks/adcs/adcs_mock.c`) instead of its sensors and magnetorquers.
 `FLAT_SAT=1` (allowed with `dev`, `test` and `release`) defines `FLAT_SAT` for
 the flat sat's hardware differences, such as the PVD DAC divider in
-`src/drivers/pmb/pvd_dac.h`.
+`src/drivers/pmb/pvd_dac.h`. `WIPE_BURN_RECORD=1` (allowed with `dev` and
+`release`, not `test` or `NO_MRAM`) builds the pre-flight wipe: right after
+MRAM init it zeroes the burn record region (`MRAM_REGION_BURN_RECORD`: burn
+and reflash records) on all three MRAM chips with `mram_region_erase()`, logs
+each chip's result, and idles forever without starting the OS. The burn
+sequence itself (deploy wait, charge wait, firings) runs only when
+`BURN_SEQUENCE_FIRE_BURN_WIRE` is defined in `src/globals.h`; otherwise boots
+skip it and write only `boot_count`. The pre-flight procedure that uses the
+wipe build is in README.md ("Before flight: clearing the burn record").
 
 For hardware flashing, start a J-Link GDB server configured for
 `ATSAMD51P20A`, SWD, and port 2331. For J-Link/GDB workflows:
