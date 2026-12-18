@@ -20,6 +20,7 @@
 #include "tasks/adcs/adcs_task.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
+#include "uplink_password.h"
 
 #define AT86_RF_IRQ_WAKEUP (1u << 0)
 #define AT86_RF_IRQ_TRXRDY (1u << 1)
@@ -67,6 +68,10 @@ static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char
 
 // Ground station callsign, checked against the SPP secondary header of every uplinked packet that has one
 static const uint8_t ground_callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE] = {'b', 's', 'e', 'g', 'n', 'd'};
+
+// Checked along with the callsign. Never log it
+static const uint8_t uplink_password[] = UPLINK_PASSWORD;
+_Static_assert(sizeof(uplink_password) == SPP_SECONDARY_HEADER_PASSWORD_SIZE, "UPLINK_PASSWORD must be 4 bytes");
 
 /**
  * Sets up IRQs for the At86
@@ -222,6 +227,11 @@ static void uhf_rx_classify(uhf_rx_t *out) {
 
         if (memcmp(packet_view.secondary_header.callsign, ground_callsign, sizeof(ground_callsign)) != 0) {
             warning("Radio: dropping space packet with non-ground station callsign\n");
+            return;
+        }
+
+        if (memcmp(packet_view.secondary_header.password, uplink_password, sizeof(uplink_password)) != 0) {
+            warning("Radio: dropping space packet with the wrong password\n");
             return;
         }
 

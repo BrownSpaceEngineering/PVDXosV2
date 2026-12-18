@@ -163,6 +163,25 @@ void test_spp(void) {
                     "sec_only secondary header\n");
     PVDX_ASSERT_MSG(view.data == &sec_only[sizeof(sec_only)], "sec_only data\n");
 
+    // Telecommand: the same octets as with_sec, but the 4 after the timestamp are the password, not boot_timestamp
+    uint8_t tc_sec[sizeof(with_sec)];
+    memcpy(tc_sec, with_sec, sizeof(with_sec));
+    tc_sec[0] |= 0x10;
+    err = spp_packet_parse(&view, tc_sec, sizeof(tc_sec));
+    PVDX_ASSERT_MSG(!err && view.secondary_header.timestamp == 0x01020304 && view.secondary_header.boot_timestamp == 0 &&
+                        memcmp(view.secondary_header.password, &with_sec[10], SPP_SECONDARY_HEADER_PASSWORD_SIZE) == 0 &&
+                        memcmp(view.secondary_header.callsign, "BSEBSE", SPP_SECONDARY_HEADER_CALLSIGN_SIZE) == 0,
+                    "tc_sec secondary header\n");
+
+    // Serializing what was parsed gives back the same octets, for both layouts
+    uint8_t out[sizeof(with_sec)];
+    size_t out_len = 0;
+    err = spp_packet_serialize(&view.header, &view.secondary_header, view.data, 3, out, sizeof(out), &out_len);
+    PVDX_ASSERT_MSG(!err && out_len == sizeof(tc_sec) && memcmp(out, tc_sec, sizeof(tc_sec)) == 0, "telecommand round trip\n");
+    err = spp_packet_parse(&view, with_sec, sizeof(with_sec)) ||
+        spp_packet_serialize(&view.header, &view.secondary_header, view.data, 3, out, sizeof(out), &out_len);
+    PVDX_ASSERT_MSG(!err && out_len == sizeof(with_sec) && memcmp(out, with_sec, sizeof(with_sec)) == 0, "telemetry round trip\n");
+
     // Bytes after the end given by the packet data length field are ignored
     uint8_t padded[sizeof(with_sec) + 4] = {0};
     memcpy(padded, with_sec, sizeof(with_sec));
