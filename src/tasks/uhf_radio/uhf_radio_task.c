@@ -209,6 +209,12 @@ static void uhf_rx_classify(uhf_rx_t *out) {
         return;
     }
 
+    // The ground station's callsign is in the secondary header, so a packet without one can't be from the ground station
+    if (!packet_view.header.secondary_header_flag) {
+        warning("Radio: dropping space packet without a secondary header\n");
+        return;
+    }
+
     // data_length also counts the secondary header, which spp_packet_parse has already checked fits in the packet
     size_t len = (size_t)packet_view.header.data_length + 1;
     if (packet_view.header.secondary_header_flag) {

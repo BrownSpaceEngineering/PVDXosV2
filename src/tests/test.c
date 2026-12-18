@@ -205,6 +205,10 @@ void test_cfdp(void) {
     test_log("entity_id_len: %d\n", header.entity_id_len);
     PVDX_ASSERT(header.entity_id_len == 1 && "entity_id_len");
 
+    // 8-byte entity IDs don't fit in a uint32_t (and used to wrap the 3-bit length to 0)
+    uint8_t raw_header_id8[4 + 8 + 1 + 8] = {0x20, 0x00, 0x00, 0x70};
+    PVDX_ASSERT(cfdp_pdu_header_parse(raw_header_id8, sizeof(raw_header_id8), &header) < 0 && "8-byte entity id rejected");
+
     test_log("cfdp header parse error (too short) test:\n");
     ret = cfdp_pdu_header_parse(raw_header, 3, &header);
     PVDX_ASSERT(ret == -1 && "header parse too short");
@@ -295,6 +299,14 @@ void test_cfdp(void) {
 
     test_log("cfdp fin filestore response len: %u\n", fin.filestore_responses.len);
     PVDX_ASSERT(fin.filestore_responses.len == 0 && "finished filestore resp len");
+
+    // finished with no filestore response TLV, which is optional
+    test_log("cfdp fin without filestore tlv parse test:\n");
+    uint8_t raw_fin_bare[] = {0x03};
+    ret = cfdp_pdu_finished_parse(raw_fin_bare, sizeof(raw_fin_bare), &fin);
+    test_log("return value: %d\n", ret);
+    PVDX_ASSERT(ret == 1 && "bare finished parse return");
+    PVDX_ASSERT(fin.condition_code == CFDP_COND_NOERROR && fin.filestore_responses.len == 0 && "bare finished fields");
 
     // finished error
     test_log("cfdp fin error parse test:\n");
