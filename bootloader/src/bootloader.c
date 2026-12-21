@@ -19,7 +19,7 @@ static volatile boot_record_t *const boot_record = (volatile boot_record_t *)BOO
 _Static_assert(FLASH_OS_APP_BLOCK_COUNT <= 64u, "boot record block masks hold 64 app blocks");
 
 #ifndef NO_MRAM
-static uint8_t block_buffer[FLASH_REPAIR_BLOCK_SIZE] __attribute__((aligned(4)));
+static uint8_t block_buffer[IMAGE_BLOCK_SIZE] __attribute__((aligned(4)));
 
 static bool header_is_valid(const image_header_t *header) {
     return header->magic == IMAGE_MAGIC && header->app_block_count != 0u && header->app_block_count <= FLASH_OS_APP_BLOCK_COUNT &&
@@ -159,13 +159,13 @@ static boot_refresh_t refresh_mram_from_flash(void) {
         boot_record->refresh_fail_addr = MRAM_OS_ADDR;
         return BOOT_REFRESH_WRITE_FAILED;
     }
-    if (!copy_flash_to_mram(FLASH_OS_APP_ADDR, MRAM_OS_ADDR + FLASH_OS_HEADER_SIZE, header.app_size)) {
+    if (!copy_flash_to_mram(FLASH_OS_APP_ADDR, MRAM_OS_ADDR + IMAGE_BLOCK_SIZE, header.app_size)) {
         return BOOT_REFRESH_WRITE_FAILED;
     }
     if (mram_healthy_count(mram_get_status()) < 2u) {
         return BOOT_REFRESH_MODULE_LOST; // Golden header stays invalid.
     }
-    if (!copy_flash_to_mram(FLASH_OS_ADDR, MRAM_OS_ADDR, FLASH_OS_HEADER_SIZE) ||
+    if (!copy_flash_to_mram(FLASH_OS_ADDR, MRAM_OS_ADDR, IMAGE_BLOCK_SIZE) ||
         !copy_flash_to_mram(FLASH_STAGE1_ADDR, MRAM_BOOTLOADER_ADDR, MRAM_BOOTLOADER_SIZE)) {
         return BOOT_REFRESH_WRITE_FAILED;
     }
@@ -196,7 +196,7 @@ static boot_repair_t repair_os_from_mram(void) {
             return BOOT_REPAIR_NVM_TIMEOUT; // Every further write would fail at once: stop, and main() resets
         }
         uint32_t flash_address = FLASH_OS_APP_ADDR + block * IMAGE_BLOCK_SIZE;
-        uint32_t mram_address = MRAM_OS_ADDR + FLASH_OS_HEADER_SIZE + block * IMAGE_BLOCK_SIZE;
+        uint32_t mram_address = MRAM_OS_ADDR + IMAGE_BLOCK_SIZE + block * IMAGE_BLOCK_SIZE;
         watchdog_pet();
         boot_record->blocks_checked++;
 

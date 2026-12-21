@@ -26,7 +26,6 @@
 // takes in real time
 // TODO: retune the B-dot and PD gains, since the coils are now off for part of each step
 #define ADCS_LOOP_PERIOD_MS 100 // How long the coils are driven between steps; must stay well below the watchdog timeout
-#define ADCS_MTQ_SETTLE_MS MTQ_DECAY_MS // How long the coils are off before the magnetometer starts measuring
 
 // Placed in a struct to ensure that the TCB is placed higher than the stack in memory
 //^ This ensures that stack overflows do not corrupt the TCB (since the stack grows downwards)

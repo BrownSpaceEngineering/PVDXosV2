@@ -29,10 +29,9 @@ status_t phd_read_voltage(uint8_t index, float *volts);
 status_t phd_read_all(uint16_t codes[PHD_COUNT]);
 
 // ---- ADCS task interface (wraps the phd_* functions above) ----
-#define PHOTODIODE_COUNT PHD_COUNT
 
 typedef struct {
-    uint16_t raw_values[PHOTODIODE_COUNT]; // Raw ADC codes, indexed by PHD number
+    uint16_t raw_values[PHD_COUNT]; // Raw ADC codes, indexed by PHD number
     uint32_t timestamp;                    // Tick count when read
     bool valid;                            // false if any channel failed to read
 } photodiode_data_t;

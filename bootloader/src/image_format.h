@@ -12,13 +12,11 @@
 #define FLASH_STAGE2_SIZE (0x00002000u)
 #define FLASH_OS_ADDR (0x00080000u)
 #define FLASH_OS_SIZE (0x00080000u)
-#define FLASH_OS_HEADER_SIZE IMAGE_BLOCK_SIZE
 #define IMAGE_HEADER_READ_SIZE (0x00000200u)
-#define FLASH_OS_APP_ADDR (FLASH_OS_ADDR + FLASH_OS_HEADER_SIZE)
-#define FLASH_OS_APP_SIZE (FLASH_OS_SIZE - FLASH_OS_HEADER_SIZE)
+#define FLASH_OS_APP_ADDR (FLASH_OS_ADDR + IMAGE_BLOCK_SIZE)
+#define FLASH_OS_APP_SIZE (FLASH_OS_SIZE - IMAGE_BLOCK_SIZE)
 #define FLASH_OS_APP_BLOCK_COUNT (FLASH_OS_APP_SIZE / IMAGE_BLOCK_SIZE)
 #define MRAM_OS_ADDR (0x00000000u)
-#define MRAM_OS_SIZE (FLASH_OS_SIZE)
 #define MRAM_BOOTLOADER_ADDR (0x00080000u)
 #define MRAM_BOOTLOADER_SIZE (0x00012000u)
 
@@ -35,7 +33,7 @@ typedef struct {
 _Static_assert(FLASH_STAGE2_BASE + FLASH_STAGE2_COUNT * FLASH_STAGE2_SIZE <= 0x00012000u, "stage-2 copies exceed reserved flash");
 _Static_assert(FLASH_OS_SIZE % IMAGE_BLOCK_SIZE == 0u, "OS capacity must contain whole erase rows");
 _Static_assert(FLASH_OS_ADDR + FLASH_OS_SIZE == FLASH_IMAGE_SIZE, "OS must fill the second flash bank");
-_Static_assert(FLASH_OS_HEADER_SIZE == 0x00002000u, "OS header must occupy one erase row");
+_Static_assert(IMAGE_BLOCK_SIZE == 0x00002000u, "OS header must occupy one erase row");
 _Static_assert(sizeof(image_header_t) == 268u, "image header format changed");
 
 #endif

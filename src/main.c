@@ -61,7 +61,6 @@ static status_t PVDX_init(void) {
 /* ---------- REFLASH RECORD IN MRAM ---------- */
 
 // Kept after the burn record (burn.c), in its region: both are boot bookkeeping
-#define REFLASH_RECORD_OFFSET BURN_RECORD_REGION_BYTES
 
 // Boots on which the bootloader repaired flash from the MRAM golden copy
 typedef struct {
@@ -69,7 +68,7 @@ typedef struct {
     uint32_t timestamps[8]; // newest first: the last UTC the ADCS task saved before that reflash's reset, 0 if none
 } reflash_record_t;
 
-_Static_assert(REFLASH_RECORD_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(reflash_record_t) <= MRAM_BURN_RECORD_SIZE,
+_Static_assert(BURN_RECORD_REGION_BYTES + MRAM_RECORD_OVERHEAD + sizeof(reflash_record_t) <= MRAM_BURN_RECORD_SIZE,
                "the reflash record must fit its MRAM region");
 
 // Loads the reflash record, adds this boot to it if the bootloader repaired flash, and puts it in telemetry. A NO_MRAM
@@ -79,7 +78,7 @@ static void record_reflash(bool reflashed) {
 #ifdef NO_MRAM
     (void)reflashed;
 #else
-    if (!mram_record_load(MRAM_REGION_BURN_RECORD, REFLASH_RECORD_OFFSET, &record, sizeof(record))) {
+    if (!mram_record_load(MRAM_REGION_BURN_RECORD, BURN_RECORD_REGION_BYTES, &record, sizeof(record))) {
         record = (reflash_record_t){0};
     }
     if (reflashed) {
@@ -89,7 +88,7 @@ static void record_reflash(bool reflashed) {
         memmove(&record.timestamps[1], &record.timestamps[0], sizeof(record.timestamps) - sizeof(record.timestamps[0]));
         record.timestamps[0] = adcs_persist_load_utc(&last_saved_utc) ? last_saved_utc : 0;
         record.count++;
-        if (!mram_record_save(MRAM_REGION_BURN_RECORD, REFLASH_RECORD_OFFSET, &record, sizeof(record))) {
+        if (!mram_record_save(MRAM_REGION_BURN_RECORD, BURN_RECORD_REGION_BYTES, &record, sizeof(record))) {
             warning_impl("[!] Could not write the reflash record to every MRAM chip\n");
         }
         info_impl("[+] Reflash %lu recorded\n", (unsigned long)record.count);

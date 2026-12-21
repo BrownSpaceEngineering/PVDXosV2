@@ -52,9 +52,9 @@ for block in range(app_size // fmt.IMAGE_BLOCK_SIZE):
     block_crcs.append(fmt.crc32(flash[start:end]))
 
 header = fmt.pack_header(app_size, block_crcs)
-if len(header) > fmt.FLASH_OS_HEADER_SIZE:
+if len(header) > fmt.IMAGE_BLOCK_SIZE:
     raise ValueError("image header does not fit its OS block")
-header_block = bytearray([0xFF] * fmt.FLASH_OS_HEADER_SIZE)
+header_block = bytearray([0xFF] * fmt.IMAGE_BLOCK_SIZE)
 header_block[:len(header)] = header
 flash[fmt.FLASH_OS_ADDR:fmt.FLASH_OS_APP_ADDR] = header_block
 

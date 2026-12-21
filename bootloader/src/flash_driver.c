@@ -132,14 +132,14 @@ static bool program_unlocked_bootloader_block(uint32_t address, const uint8_t *d
             continue;
         }
         bool programmed = true;
-        for (uint32_t offset = 0; offset < FLASH_REPAIR_BLOCK_SIZE; offset += FLASH_REPAIR_PAGE_SIZE) {
+        for (uint32_t offset = 0; offset < IMAGE_BLOCK_SIZE; offset += FLASH_REPAIR_PAGE_SIZE) {
             if (!flash_program_page(address + offset, data + offset)) {
                 programmed = false;
                 break;
             }
         }
 
-        if (programmed && memcmp((const void *)address, data, FLASH_REPAIR_BLOCK_SIZE) == 0) {
+        if (programmed && memcmp((const void *)address, data, IMAGE_BLOCK_SIZE) == 0) {
             return true;
         }
     }
@@ -147,8 +147,8 @@ static bool program_unlocked_bootloader_block(uint32_t address, const uint8_t *d
 }
 
 bool flash_program_block(uint32_t address, const uint8_t *data) {
-    bool is_os_row = (address >= FLASH_OS_ADDR) && ((address + FLASH_REPAIR_BLOCK_SIZE) <= (FLASH_OS_ADDR + FLASH_OS_SIZE));
-    if (!is_os_row || (address % FLASH_REPAIR_BLOCK_SIZE) != 0u || data == NULL || !flash_unlock_address(address)) {
+    bool is_os_row = (address >= FLASH_OS_ADDR) && ((address + IMAGE_BLOCK_SIZE) <= (FLASH_OS_ADDR + FLASH_OS_SIZE));
+    if (!is_os_row || (address % IMAGE_BLOCK_SIZE) != 0u || data == NULL || !flash_unlock_address(address)) {
         return false;
     }
 
@@ -158,14 +158,14 @@ bool flash_program_block(uint32_t address, const uint8_t *data) {
             continue;
         }
         bool programmed = true;
-        for (uint32_t offset = 0; offset < FLASH_REPAIR_BLOCK_SIZE; offset += FLASH_REPAIR_PAGE_SIZE) {
+        for (uint32_t offset = 0; offset < IMAGE_BLOCK_SIZE; offset += FLASH_REPAIR_PAGE_SIZE) {
             if (!flash_program_page(address + offset, data + offset)) {
                 programmed = false;
                 break;
             }
         }
 
-        if (programmed && memcmp((const void *)address, data, FLASH_REPAIR_BLOCK_SIZE) == 0) {
+        if (programmed && memcmp((const void *)address, data, IMAGE_BLOCK_SIZE) == 0) {
             return true;
         }
     }

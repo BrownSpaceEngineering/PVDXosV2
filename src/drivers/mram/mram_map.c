@@ -21,7 +21,7 @@
 
 #define MRAM_PAGE_BYTES 256u // The driver's voting unit: mram_read_bytes() sizes must be a multiple of it
 
-_Static_assert(MRAM_OS_ADDR + MRAM_OS_SIZE <= MRAM_OS_START, "PVDXos regions must start after the golden copies");
+_Static_assert(MRAM_OS_ADDR + FLASH_OS_SIZE <= MRAM_OS_START, "PVDXos regions must start after the golden copies");
 _Static_assert(MRAM_BOOTLOADER_ADDR + MRAM_BOOTLOADER_SIZE <= MRAM_OS_START, "PVDXos regions must start after the golden copies");
 _Static_assert(MRAM_BURN_RECORD_ADDRESS >= MRAM_OS_START, "MRAM regions overlap");
 _Static_assert(MRAM_ADCS_ADDRESS >= MRAM_BURN_RECORD_ADDRESS + MRAM_BURN_RECORD_SIZE, "MRAM regions overlap");

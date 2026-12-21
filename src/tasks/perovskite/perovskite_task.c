@@ -339,7 +339,7 @@ static status_t perovskite_run_sweep(void) {
     sweep.full_scale_mv = PVD_PIXEL_FULL_SCALE_MV;
     sweep.step_count = step_count; // Fixed for the whole sweep
 
-    for (uint8_t pixel = 0; pixel < PEROVSKITE_PIXEL_COUNT; pixel++) {
+    for (uint8_t pixel = 0; pixel < PMB_PIXEL_COUNT; pixel++) {
         status_t status = perovskite_sweep_pixel(pixel, sweep.current[pixel]);
         if (status != SUCCESS) {
             return status; // Stopped partway. Only complete sweeps are kept
@@ -347,7 +347,7 @@ static status_t perovskite_run_sweep(void) {
         perovskite_checkin();
     }
 
-    if (sweep.failed_steps == PEROVSKITE_PIXEL_COUNT * sweep.step_count) {
+    if (sweep.failed_steps == PMB_PIXEL_COUNT * sweep.step_count) {
         warning("perovskite: Every step failed, not keeping the sweep\n");
         return ERROR_PROCESSING_FAILED;
     }

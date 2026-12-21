@@ -179,7 +179,7 @@ void main_adcs(void *pvParameters) {
         // The coils' own field would corrupt the magnetometer reading (and with it B-dot's dB/dt), so they are off
         // from before the measurement starts until its result has been used
         mtq_stop_all();
-        os_delay_ms(ADCS_MTQ_SETTLE_MS);
+        os_delay_ms(MTQ_DECAY_MS);
 
         // failed reads fill their buffers with values body() rejects, so it bails with zero currents
         adcs_read_sensors(mag, gyro, photodiodes);

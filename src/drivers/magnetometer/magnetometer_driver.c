@@ -31,7 +31,6 @@
 #include "magnetometer_driver.h"
 
 // The RM3100 shares SPI_MAGNETOMETER_GYRO (SERCOM4) with the gyro; CS is MAGNETOMETER_CS (PC19).
-#define RM3100_CS_PIN MAGNETOMETER_CS
 
 // Largest single SPI payload (9-byte measurement read) plus the command byte.
 #define RM3100_SPI_MAX 16
@@ -48,11 +47,11 @@ static uint16_t m_cycle_count;
 static float m_gain;
 
 static inline void rm3100_cs_select(void) {
-    gpio_set_pin_level(RM3100_CS_PIN, false); // active low
+    gpio_set_pin_level(MAGNETOMETER_CS, false); // active low
 }
 
 static inline void rm3100_cs_deselect(void) {
-    gpio_set_pin_level(RM3100_CS_PIN, true);
+    gpio_set_pin_level(MAGNETOMETER_CS, true);
 }
 
 /**
@@ -68,8 +67,8 @@ status_t init_rm3100(void) {
         return SUCCESS;
     }
     // Drive CS as a GPIO output, idle high (deselected).
-    gpio_set_pin_function(RM3100_CS_PIN, GPIO_PIN_FUNCTION_OFF);
-    gpio_set_pin_direction(RM3100_CS_PIN, GPIO_DIRECTION_OUT);
+    gpio_set_pin_function(MAGNETOMETER_CS, GPIO_PIN_FUNCTION_OFF);
+    gpio_set_pin_direction(MAGNETOMETER_CS, GPIO_DIRECTION_OUT);
     rm3100_cs_deselect();
 
     // Sanity check: read the revision ID (definitive "is it wired up" test).

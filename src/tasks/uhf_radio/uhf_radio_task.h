@@ -33,7 +33,6 @@
 
 #define RADIO_DOWNLINK_QUEUE_LENGTH 4 // TODO: How long should queue be?
 #define RADIO_UPLINK_QUEUE_LENGTH 4
-#define RADIO_SCID CCSDS_SCID // Spacecraft id
 #define RADIO_SDU_ID 0
 
 #define UHF_EVENT_DOWNLINK (1u << 0)

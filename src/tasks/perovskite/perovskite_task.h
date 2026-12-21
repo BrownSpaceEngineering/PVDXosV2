@@ -7,7 +7,6 @@
 #define PEROVSKITE_TASK_STACK_SIZE 512 // Stack size in words
 #define PEROVSKITE_QUEUE_LENGTH 4      // The only command is one sweep request per state entry
 
-#define PEROVSKITE_PIXEL_COUNT PMB_PIXEL_COUNT
 #define PEROVSKITE_STEP_COUNT 64U    // Most voltage steps per pixel (the sampling resolution's maximum and default)
 #define PEROVSKITE_MIN_STEP_COUNT 2U // Fewest: 0 V and full scale
 
@@ -32,7 +31,7 @@ typedef struct {
     uint16_t step_count;    // Sampling resolution: steps measured per pixel. current[][step_count..] are PEROVSKITE_SAMPLE_INVALID
     uint16_t reserved;      // 0
     // Pixel current in INA226_CURRENT_LSB_NA (250 nA) units, positive when the pixel sources current
-    int16_t current[PEROVSKITE_PIXEL_COUNT][PEROVSKITE_STEP_COUNT];
+    int16_t current[PMB_PIXEL_COUNT][PEROVSKITE_STEP_COUNT];
 } perovskite_sweep_t;
 
 // Keep the TCB above the downward-growing stack, as with the other tasks.

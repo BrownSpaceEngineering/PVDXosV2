@@ -32,7 +32,6 @@
 #define BURN_MIN_SOC_PCT 20.0f                     // ...above this (the lowest pack that reads)...
 #define BURN_MAX_WAIT_S (4u * SECONDS_PER_HOUR)    // ...or at this time, whatever the charge
 #define BURN_ATTEMPTS 4u                           // after the last, assume the antenna deployed and start ADCS
-#define BURN_ATTEMPT_PERIOD_S SECONDS_PER_HOUR     // from the start of one attempt to the start of the next
 #define BURN_ON_S 15u                              // each attempt, and the 30 h burn
 #define BURN_FINAL_S (30u * SECONDS_PER_HOUR)      // the one extra burn, once all attempts are done
 
@@ -260,7 +259,7 @@ void burn_deploy(void) {
     }
     while (record.attempts < BURN_ATTEMPTS) {
         if (record.attempts > 0) {
-            wait_until(record.last_attempt_s + BURN_ATTEMPT_PERIOD_S, "Next burn attempt");
+            wait_until(record.last_attempt_s + SECONDS_PER_HOUR, "Next burn attempt");
         }
         attempt();
     }

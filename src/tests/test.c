@@ -1024,10 +1024,7 @@ void test_telemetry_downlink(void) {
     #define TEL_OFF_STATE_HISTORY 191
     #define TEL_OFF_TRANSITION_TIMES 199
     #define TEL_OFF_STATE_INPUTS 231
-    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 234: position, attitude, gyro bias, covariance diag, opmode, ...
-    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 302: sensor and orbit checks, 29 bytes
-    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 347
-    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 411: status, reflash count, reflash timestamps
+    #define TEL_OFF_ADCS_REJECTS (TEL_DOWNLINK_OFF_ADCS + 68) // 302: sensor and orbit checks, 29 bytes
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {
@@ -1168,12 +1165,13 @@ void test_telemetry_setters(void) {
 
     ok = true;
     for (uint8_t i = 0; i < 16; i++) {
-        ok = ok && tel_be32_is(&buf[TEL_OFF_COMMANDS + 4 * i], 0xC0000010u - i);
+        ok = ok && tel_be32_is(&buf[TEL_DOWNLINK_OFF_COMMANDS + 4 * i], 0xC0000010u - i);
     }
     PVDX_ASSERT_MSG(ok, "command history, newest first\n");
 
     PVDX_ASSERT_MSG(
-        buf[TEL_OFF_MRAM] == 0x39 && tel_be32_is(&buf[TEL_OFF_MRAM + 1], 3) && tel_be32_is(&buf[TEL_OFF_MRAM + 5 + 28], 0x01020304),
+        buf[TEL_DOWNLINK_OFF_MRAM] == 0x39 && tel_be32_is(&buf[TEL_DOWNLINK_OFF_MRAM + 1], 3) &&
+            tel_be32_is(&buf[TEL_DOWNLINK_OFF_MRAM + 5 + 28], 0x01020304),
         "mram data (status doesn't clear the reflashes)\n");
 
     PVDX_ASSERT_MSG(tel_be32_is(&buf[TEL_OFF_MAG_RAW], 1) && tel_be32_is(&buf[TEL_OFF_MAG_RAW + 4], 0xFFFFFFFEu) &&
@@ -1195,8 +1193,8 @@ void test_telemetry_setters(void) {
 
     // opmode 1, flags 0x11, filter resets 0x0102, TLE epoch, after the 15 floats
     static const uint8_t adcs_tail[] = {0x01, 0x11, 0x01, 0x02, 0xCA, 0xFE, 0xF0, 0x0D};
-    PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_OFF_ADCS], -2.5f) && tel_be_float_is(&buf[TEL_OFF_ADCS + 56], 0.15625f) &&
-                        memcmp(&buf[TEL_OFF_ADCS + 60], adcs_tail, sizeof(adcs_tail)) == 0,
+    PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_DOWNLINK_OFF_ADCS], -2.5f) && tel_be_float_is(&buf[TEL_DOWNLINK_OFF_ADCS + 56], 0.15625f) &&
+                        memcmp(&buf[TEL_DOWNLINK_OFF_ADCS + 60], adcs_tail, sizeof(adcs_tail)) == 0,
                     "adcs data\n");
     PVDX_ASSERT_MSG(buf[TEL_OFF_ADCS_REJECTS + 16] == 0xAB && buf[TEL_OFF_ADCS_REJECTS + 17] == 0xCD &&
                         buf[TEL_OFF_ADCS_REJECTS + 27] == 0x00 && buf[TEL_OFF_ADCS_REJECTS + 28] == 0x07,
@@ -1221,7 +1219,8 @@ void test_telemetry_setters(void) {
     uplink[15] = 0xFF;
     uplink_commands_dispatch(uplink, sizeof(uplink));
     tel_collect_and_serialize(&downlink, buf);
-    PVDX_ASSERT_MSG(tel_be32_is(&buf[TEL_OFF_COMMANDS], 0x0A0B0C0D) && tel_be32_is(&buf[TEL_OFF_COMMANDS + 4], 0xC0000010u),
+    PVDX_ASSERT_MSG(tel_be32_is(&buf[TEL_DOWNLINK_OFF_COMMANDS], 0x0A0B0C0D) &&
+                        tel_be32_is(&buf[TEL_DOWNLINK_OFF_COMMANDS + 4], 0xC0000010u),
                     "uplink timestamp recorded, rejected uplink not\n");
 
     // Re-running a device check publishes its result. Each starts from a value the check can never publish, so a check
@@ -1237,7 +1236,8 @@ void test_telemetry_setters(void) {
     bool magnetometer_okay = check_device(MAGNETOMETER_ID);
     tel_collect_and_serialize(&downlink, buf);
     // All three MRAMs OK is 0b010101: each chip's state in its own 2 bits
-    PVDX_ASSERT_MSG(buf[TEL_OFF_MRAM] != 0xFF && (buf[TEL_OFF_MRAM] == 0x15) == mram_okay && tel_be32_is(&buf[TEL_OFF_MRAM + 1], 3),
+    PVDX_ASSERT_MSG(buf[TEL_DOWNLINK_OFF_MRAM] != 0xFF && (buf[TEL_DOWNLINK_OFF_MRAM] == 0x15) == mram_okay &&
+                        tel_be32_is(&buf[TEL_DOWNLINK_OFF_MRAM + 1], 3),
                     "mram check publishes status, keeps reflashes\n");
     PVDX_ASSERT_MSG(buf[TEL_OFF_DISPLAY_HEALTH] == (display_okay ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN),
                     "display check publishes health\n");

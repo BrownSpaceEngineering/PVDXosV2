@@ -27,8 +27,6 @@
 #define CFDP_MAX_SEGMENT_REQUESTS 60
 
 // Placeholder sizes until real image/telemetry sources are wired in.
-#define IMAGE_FILE_SZ MAX_FILE_SIZE
-#define TELEMETRY_FILE_SZ MAX_FILE_SIZE
 
 #define TXN_FRAME 0x200 // placeholder
 
