@@ -659,14 +659,14 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.fsk.srate = AT86RF215_FSK_SRATE_50;
             bb_conf.fsk.preamble_length = 8;
             bb_conf.fsk.pdtm = 1;
-            bb_conf.fsk.fecs = AT86RF215_FSK_FEC_RSC;
+            bb_conf.fsk.fecs = AT86RF215_FSK_FEC_NRNSC;
             bb_conf.fsk.fecie = 0;
             bb_conf.fsk.rxo = AT86RF215_FSK_RXO_DISABLED;
             bb_conf.fsk.sfd32 = 0;
             bb_conf.fsk.sfdq = 1;
             bb_conf.fsk.sfd = 0; // Transmit with sfd0
-            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_RAW;
-            bb_conf.fsk.csfd1 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.csfd0 = AT86RF215_SFD_CODED_RAW;
+            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_RAW;
             bb_conf.fsk.rawrbit = 1;
             bb_conf.fsk.fskrrxf = UHF_RX_FRAME_LEN;
             bb_conf.fsk.sfd0 = 0x7209;

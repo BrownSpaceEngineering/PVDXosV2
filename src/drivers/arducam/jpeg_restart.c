@@ -279,6 +279,10 @@ static jpeg_restart_result_t parse_dht(size_t len) {
         for (int code_len = 1; code_len <= 16; code_len++) {
             const uint8_t n = bits[code_len - 1];
             t->maxcode[code_len] = -1;
+            // These codes must fit in code_len bits. Checked before the fill, which would otherwise write past lookup
+            if (code + n > (1 << code_len)) {
+                return JPEG_RESTART_BAD_INPUT;
+            }
             if (n) {
                 t->valptr[code_len] = (uint8_t)k;
                 t->mincode[code_len] = code;
@@ -294,9 +298,6 @@ static jpeg_restart_result_t parse_dht(size_t len) {
                     }
                 }
                 t->maxcode[code_len] = code - 1;
-            }
-            if (code > (1 << code_len)) {
-                return JPEG_RESTART_BAD_INPUT;
             }
             code <<= 1;
         }

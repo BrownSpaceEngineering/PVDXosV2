@@ -44,8 +44,10 @@ Adafruit Grand Central development board.
   is not zeroed at startup, so `main()` calls `SEGGER_RTT_Init()` first.
   `src/main.c` initializes Atmel Start hardware and logging, logs the boot
   record, runs startup checks, tasks, and FreeRTOS. The reflash task
-  (`src/tasks/reflash/`) checks stage 1 and the stage-2 copies at startup and
-  every six hours, and rewrites any that fail their CRC or ECC from MRAM.
+  (`src/tasks/reflash/`) checks stage 1 and the stage-2 copies every hour
+  (`REFLASH_INTERVAL_MS` in `src/states.h`, first about an hour after boot,
+  when the state machine is in IDLE), and rewrites from MRAM any that fail
+  their CRC or ECC check, unless flash already matches the golden copy.
 - `ASF/` is generated Atmel Start/HAL/FreeRTOS support. Drivers are under
   `src/drivers/`, CCSDS protocols under `src/ccsds/`, and numerical routines
   under `src/linalg/`. Host-only utilities are under `scripts/`.
