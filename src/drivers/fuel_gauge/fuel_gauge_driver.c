@@ -195,6 +195,7 @@ static bool fg_reading_plausible(uint8_t channel, const fg_reading_t *r) {
     }
     if (what != NULL) {
         warning("fuel_gauge: pack %u %s %ld out of range, reading discarded\n", channel, what, (long)(value * 1000.0f));
+        (void)value; // unused when warning() compiles out
         return false;
     }
     return true;
@@ -659,6 +660,7 @@ void fg_i2c_scan(void) {
 
     unlock_mutex(i2c_sensors_bus_mutex);
     info("fuel_gauge: scan done (%u device(s) responded)\n", found);
+    (void)found; // unused when info() compiles out
 }
 
 // ---------------------- ALRT (polled) ----------------------
