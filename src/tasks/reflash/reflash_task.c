@@ -60,9 +60,18 @@ status_t reflash_bootloaders(void) {
             result = ERROR_READ_FAILED;
             continue;
         }
-        // Rewriting stage 1 risks bricking the board if reset mid-write, so only rewrite when flash really differs.
-        if (flash_bootloader_block_matches(address, slot_buffer)) {
-            info("reflash: slot %u already matches its golden copy; flash unchanged\n", (unsigned int)index);
+        // A corrected single-bit ECC error still reads back matching MRAM, but a second flip in the same quad-word would
+        // make it uncorrectable, so a stage-2 copy with any ECC error is rewritten (as stage 2 does for OS blocks).
+        // Rewriting stage 1 risks bricking the board if reset mid-write, so stage 1 is rewritten only when flash really
+        // differs, and a corrected error there is left in place.
+        const bool is_stage1 = (address == FLASH_STAGE1_ADDR); // slot 0
+        if ((is_stage1 || no_ecc_error) && flash_bootloader_block_matches(address, slot_buffer)) {
+            if (no_ecc_error) {
+                info("reflash: slot %u already matches its golden copy; flash unchanged\n", (unsigned int)index);
+            } else {
+                warning("reflash: stage 1 has a corrected ECC error but matches its golden copy; left in place, since rewriting "
+                        "it risks bricking the board\n");
+            }
             continue;
         }
 

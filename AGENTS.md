@@ -47,7 +47,10 @@ Adafruit Grand Central development board.
   (`src/tasks/reflash/`) checks stage 1 and the stage-2 copies every hour
   (`REFLASH_INTERVAL_MS` in `src/states.h`, first about an hour after boot,
   when the state machine is in IDLE), and rewrites from MRAM any that fail
-  their CRC or ECC check, unless flash already matches the golden copy.
+  their CRC or ECC check. A stage-2 copy with a corrected single-bit ECC
+  error is rewritten even though it matches the golden copy; stage 1 is
+  rewritten only when it really differs, since a reset mid-write bricks the
+  board.
 - `ASF/` is generated Atmel Start/HAL/FreeRTOS support. Drivers are under
   `src/drivers/`, CCSDS protocols under `src/ccsds/`, and numerical routines
   under `src/linalg/`. Host-only utilities are under `scripts/`.
