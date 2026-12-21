@@ -43,7 +43,7 @@
 #define MRAM_CAMERA_SIZE (0x5F000u)
 
 typedef enum {
-    MRAM_REGION_BURN_RECORD, // main.c's burn wait progress
+    MRAM_REGION_BURN_RECORD, // burn.c's burn record, then main.c's reflash record
     MRAM_REGION_ADCS,        // TLE and UTC, see adcs_persist.c
     MRAM_REGION_PEROVSKITE,  // Sweep ring buffer, see perovskite_task.h
     MRAM_REGION_CAMERA,      // Last JPEG from capture_mram(), see arducam_driver.h
@@ -69,7 +69,7 @@ bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, 
 
 // Zeroes all of `region` on each chip in turn and reads it back, so any record in it fails mram_record_load(). Returns
 // each chip's result as an mram_status_t: MRAM_STATE_OK if its region now reads back as zeros, MRAM_STATE_FAILED if
-// the chip was already failed or its write or read-back failed. For the pre-flight wipe build (main.c, WIPE_BURN_RECORD).
+// the chip was already failed or its write or read-back failed. For the pre-flight wipe build (burn.c, WIPE_BURN_RECORD).
 mram_status_t mram_region_erase(mram_region_t region);
 
 // Checks data read from MRAM (e.g. against its stored CRC). Returns true if the data is good.

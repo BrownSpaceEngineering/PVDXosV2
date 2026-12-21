@@ -109,9 +109,12 @@ the flat sat's hardware differences, such as the PVD DAC divider in
 MRAM init it zeroes the burn record region (`MRAM_REGION_BURN_RECORD`: burn
 and reflash records) on all three MRAM chips with `mram_region_erase()`, logs
 each chip's result, and idles forever without starting the OS. The burn
-sequence itself (deploy wait, charge wait, firings) runs only when
-`BURN_SEQUENCE_FIRE_BURN_WIRE` is defined in `src/globals.h`; otherwise boots
-skip it and write only `boot_count`. The pre-flight procedure that uses the
+sequence (`src/burn/burn.c`: first attempt after 30 min with every pack that
+reads above 20%, or after 4 h; then hourly until 4 attempts of 15 s; ADCS
+starts after the last; one more 15 s burn at 30 h, from the task manager)
+runs only when `BURN_SEQUENCE` is defined in `src/globals.h`;
+otherwise boots skip it and write only `boot_count`. `main.c` only calls
+`burn.c`'s functions. The pre-flight procedure that uses the
 wipe build is in README.md ("Before flight: clearing the burn record").
 
 For hardware flashing, start a J-Link GDB server configured for

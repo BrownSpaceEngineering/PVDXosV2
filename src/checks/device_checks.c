@@ -251,10 +251,6 @@ bool check_mram(void) {
 
 bool check_camera(void) {
     bool okay = init_arducam_hardware(ARDUCAM_DEFAULT_RESOLUTION) == SUCCESS;
-#if defined(BURN_SEQUENCE) && defined(BURN_SEQUENCE_CAMERA_CHECK_CAPTURE)
-    // main.c configures RTT channel 2 before the device checks in the burn sequence
-    okay = okay && capture_rtt() == SUCCESS;
-#endif
     // Nothing uses the camera again until a capture, which wakes it
     arducam_sleep();
     return okay;

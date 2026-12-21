@@ -73,7 +73,7 @@ ifeq ($(FLAT_SAT),1)
 endif
 
 # `make dev WIPE_BURN_RECORD=1` (or `release`, and from the top-level Makefile) builds the pre-flight wipe: right after
-# MRAM init it zeroes main.c's burn record region (the burn and reflash records) on all three MRAM chips, logs the
+# MRAM init it zeroes the burn record region (the burn and reflash records) on all three MRAM chips, logs the
 # result for each chip, and idles forever without starting the OS. See "Before flight" in README.md.
 ifeq ($(WIPE_BURN_RECORD),1)
     ifneq ($(filter test,$(MAKECMDGOALS)),)

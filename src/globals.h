@@ -18,26 +18,13 @@
 
 /* ---------- BUILD MODE ---------- */
 
-// Comment out to build the normal OS instead of the burn sequence (device checks, 30 min wait, wait for battery
-// charge, burn pin on, post-burn steps, idle; see main.c). Defined here rather than in main.c so that drivers can see
-// it too.
+// Uncomment to arm the burn sequence in src/burn/burn.c (deploy wait, hourly attempts, the 30 h burn). Left commented
+// out, bench boots skip it and write only boot_count to the burn record in MRAM, leaving the rest as it was.
 // #define BURN_SEQUENCE
 
-// Uncomment to arm the burn sequence in main.c (deploy wait, charge wait, firings). Left commented out, bench boots skip
-// it and write only boot_count to the burn record in MRAM, leaving its waits, firings and burned flag as they were.
-// #define BURN_SEQUENCE_FIRE_BURN_WIRE
-
-// Uncomment to make the burn sequence's startup camera check also capture a picture over RTT channel 2
-#define BURN_SEQUENCE_CAMERA_CHECK_CAPTURE
-
-// UHF settings shared by the radio task and the burn sequence's UHF, so the two can't drift apart
+// UHF settings
 #define UHF_FREQ_HZ 437765000UL
 #define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps (31 is about +14.5 dBm out of the AT86RF215)
-
-#define BURN_UHF_MODE_BEACON 0
-#define BURN_UHF_MODE_LINK 1
-#define BURN_UHF_MODE_OFF 2
-#define BURN_SEQUENCE_UHF_MODE BURN_UHF_MODE_OFF
 
 // Comment out to save perovskite sweeps to MRAM. While defined, the perovskite task only logs its readings over RTT
 // and never touches MRAM, so nothing it measures survives a reboot.
@@ -62,7 +49,7 @@
 /* ---------- CALLSIGNS ---------- */
 
 // Each is 6 characters, padded with spaces if shorter, and is sent and compared exactly as written (no terminator)
-#define SAT_CALLSIGN "AC1VL "    // The satellite's own: in every frame it sends (SPP downlinks, the burn sequence's beacons)
+#define SAT_CALLSIGN "AC1VL "    // The satellite's own: in every frame it sends (SPP downlinks)
 #define GROUND_CALLSIGN "AC1VL " // The ground station's: an uplink (file or SPP packet) is refused without it
 #define CALLSIGN_LENGTH 6
 _Static_assert(sizeof(SAT_CALLSIGN) - 1 == CALLSIGN_LENGTH, "SAT_CALLSIGN must be 6 characters, padded with spaces");

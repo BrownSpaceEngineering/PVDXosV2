@@ -892,7 +892,7 @@ static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *w
  * Sends one prepared frame: TXPREP, send, poll until the frame is out. Leaves the radio in TXPREP. Refuses while
  * transmit is disabled. The magnetorquers are off for the whole frame: mtq_quiet_begin() switches them off and waits
  * for their current to decay (MTQ_DECAY_MS after the last one switched off), and ADCS can't switch them on again until
- * mtq_quiet_end(). Not for the burn sequence's beacons, which go out before the scheduler starts.
+ * mtq_quiet_end().
  *
  * \param what names the frame in warnings
  * \return true if the frame was sent within UHF_TX_TIMEOUT_MS (failures are logged)
