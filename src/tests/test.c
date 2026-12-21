@@ -1225,7 +1225,7 @@ void test_telemetry_setters(void) {
                     "uplink timestamp recorded, rejected uplink not\n");
 
     // Re-running a device check publishes its result. Each starts from a value the check can never publish, so a check
-    // that didn't publish fails. UHF isn't re-checked: that would reset the radio after the burn sequence set it up
+    // that didn't publish fails. UHF isn't re-checked: that would reset the radio
     telemetry_update_mram_status(0xFF);
     telemetry_update_display_data(TEL_DEVICE_STATUS_DISABLED);
     uncheck_device(MRAM_ID);

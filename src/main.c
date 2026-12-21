@@ -1,14 +1,12 @@
 /**
  * main.c
  *
- * The main entry point for PVDXos. This file initializes the hardware, verifies that the bootloader executed
- * successfully and runs the startup device checks. In a normal build it then creates the high-level OS integrity
- * tasks along with the Cosmic Monkey task, and finally starts the FreeRTOS scheduler. In a BURN_SEQUENCE build it
- * instead never burns (the burn pin stays low): two minutes apart it sends UHF beacons, shows the PVDX logo on the OLED
- * and streams a camera picture over RTT, and idles forever without ever starting the scheduler.
+ * The main entry point for PVDXos. This file initializes the hardware and MRAM, runs the antenna burn sequence
+ * (src/burn/burn.c), logs what the bootloader did, runs the startup device checks, creates the OS integrity tasks and
+ * the Cosmic Monkey task, and starts the FreeRTOS scheduler.
  *
  * Created: November 20, 2023
- * Modified: October 28, 2026
+ * Modified: December 17, 2026
  * Authors: Oren Kohavi, Siddharta Laloux, Tanish Makadia, Yi Liu,
  *          Defne Doken, Aidan Wang, Ignacio Blancas Rodriguez, Alexander Thaep
  */
@@ -19,17 +17,14 @@
 
 #include "../bootloader/src/image_format.h"
 #include "SEGGER_RTT.h"
-#include "arducam_driver.h"
 #include "boot_record.h"
-#include "burn/burn_uhf.h"
+#include "burn/burn.h"
 #include "ccsds/ccsds.h"
 #include "checks/device_checks.h"
 #include "cosmic_monkey_task.h"
-#include "display_driver.h"
-#include "drivers/fuel_gauge/fuel_gauge_driver.h"
+#include "display_driver.h" // RST_LOW()
 #include "drivers/rtc/rtc_driver.h"
-#include "globals.h" // defines BURN_SEQUENCE
-#include "image_buffer_PVDX.h"
+#include "globals.h"
 #include "logging.h"
 #include "mram_map.h"
 #include "mutexes.h"
@@ -43,22 +38,7 @@
 #include "watchdog_driver.h"
 #include "watchdog_task.h"
 
-#define BURN_WAIT_MINUTES 30
-#define BURN_ON_FOR_SECONDS 30
-#define POST_BURN_STEP_MINUTES 2 // wait before each post-burn step
-
-#define CAMERA_CAPTURE_ATTEMPTS 3
 cosmic_monkey_task_arguments_t cm_args = {0};
-
-// How often the burn wait saves its progress to MRAM, so a reboot resumes the wait instead of restarting it
-#define BURN_RECORD_SAVE_PERIOD_S 60u
-
-// After BURN_WAIT_MINUTES, the burn also waits for the lowest battery pack to reach BURN_MIN_SOC_PCT, so that it never
-// draws from a drained pack. It waits at most BURN_MAX_CHARGE_WAIT_MINUTES, the whole of it if no fuel gauge answers,
-// and then burns anyway, since never deploying would end the mission.
-// TODO(blocked on power team): the charge the burn needs, and the longest the packs could take to reach it
-#define BURN_MIN_SOC_PCT 50.0f
-#define BURN_MAX_CHARGE_WAIT_MINUTES (24u * 60u)
 
 __attribute__((unused)) static const char *mram_state_name(uint8_t state) { // Unused when logging compiles out
     static const char *const names[] = {"off", "ok", "degraded", "failed"};
@@ -78,127 +58,10 @@ static status_t PVDX_init(void) {
     return SUCCESS;
 }
 
-// Waits one second at a time.
-// The watchdog task never runs either, so the hardware watchdog is normally off. It is fed every second anyway in
-// case it is still running from an earlier boot.
-[[maybe_unused]] static void wait_seconds_feeding_watchdog(uint32_t seconds) {
-    for (uint32_t s = 0; s < seconds; s++) {
-        watchdog_pet();
-        os_delay_ms(1000);
-    }
-}
-
-[[maybe_unused]] static void wait_minutes_before(uint32_t minutes, const char *next_step) {
-    info("Waiting %lu minutes before %s\n", (unsigned long)minutes, next_step);
-    for (uint32_t minute = 0; minute < minutes; minute++) {
-        wait_seconds_feeding_watchdog(60);
-        info("%lu/%lu minutes elapsed\n", (unsigned long)(minute + 1), (unsigned long)minutes);
-    }
-}
-
-/* ---------- STEP 2: OLED ---------- */
-
-[[maybe_unused]] static void show_logo_on_display(void) {
-    if (init_display_hardware() != SUCCESS) {
-        warning("display: init failed, skipping OLED\n");
-        return;
-    }
-    display_set_buffer(IMAGE_BUFFER_PVDX);
-    if (display_update() != SUCCESS) {
-        warning("display: update failed\n");
-        return;
-    }
-    info("display: showing PVDX logo\n");
-}
-
-/* ---------- STEP 3: CAMERA PICTURE OVER RTT ---------- */
-
-// Called before the device checks, so that the camera check can capture too (BURN_SEQUENCE_CAMERA_CHECK_CAPTURE)
-[[maybe_unused]] static void configure_camera_rtt_channel(void) {
-#if defined(RELEASE)
-    // No host drains channel 2 in flight, so drop image bytes that don't fit rather than hang
-    const unsigned rtt_image_mode = SEGGER_RTT_MODE_NO_BLOCK_SKIP;
-#else
-    // Block so image bytes are not dropped. NOTE: this hangs until a host reads RTT channel 2
-    const unsigned rtt_image_mode = SEGGER_RTT_MODE_BLOCK_IF_FIFO_FULL;
-#endif
-    SEGGER_RTT_ConfigUpBuffer(CAMERA_RTT_OUTPUT_CHANNEL, "Image", camera_rtt_image_buffer, SEGGER_RTT_IMAGE_BUFFER_SIZE, rtt_image_mode);
-}
-
-[[maybe_unused]] static void send_picture_over_rtt(void) {
-    for (uint32_t attempt = 1; attempt <= CAMERA_CAPTURE_ATTEMPTS; attempt++) {
-        watchdog_pet();
-        status_t status = init_arducam_hardware(ARDUCAM_DEFAULT_RESOLUTION);
-        if (status == SUCCESS) {
-            status = capture_rtt();
-        }
-        if (status == SUCCESS) {
-            info("camera: picture sent over RTT channel %d\n", CAMERA_RTT_OUTPUT_CHANNEL);
-            arducam_sleep();
-            return;
-        }
-        warning("camera: attempt %lu/%d failed (status=%d)\n", (unsigned long)attempt, CAMERA_CAPTURE_ATTEMPTS, status);
-    }
-    warning("camera: giving up on the picture\n");
-    arducam_sleep();
-}
-
-/* ---------- BURN WIRE STATE IN MRAM ---------- */
-
-// Persists across reboots, as an MRAM record at the start of its own region (see mram_map.h)
-typedef struct {
-    uint32_t boot_count;     // boots seen since the record was created
-    uint32_t burned;         // nonzero once the burn wire has been fired
-    uint32_t burn_attempts;  // incremented just before each burn, so a reboot mid-burn is visible
-    uint32_t elapsed_wait_s; // seconds of the pre-burn wait completed so far
-    uint32_t charge_wait_s;  // seconds spent after that waiting for the packs to charge
-} burn_record_t;
-
-// Reads the record from the first MRAM module holding a valid copy. A missing record is replaced by a fresh one,
-// which means the full wait runs again: waiting too long is safer than burning too early.
-static burn_record_t load_burn_record(void) {
-    burn_record_t record;
-#ifdef NO_MRAM
-    // A NO_MRAM build keeps the record only in RAM, so every boot starts a fresh one
-    record = (burn_record_t){0};
-#else
-    if (!mram_record_load(MRAM_REGION_BURN_RECORD, 0, &record, sizeof(record))) {
-        warning_impl("[!] No valid burn record in MRAM; starting a fresh one\n");
-        record = (burn_record_t){0};
-    }
-#endif
-    return record;
-}
-
-// Writes the record to all three MRAM modules
-static void save_burn_record(const burn_record_t *const p_record) {
-#ifdef NO_MRAM
-    (void)p_record;
-#else
-    if (!mram_record_save(MRAM_REGION_BURN_RECORD, 0, p_record, sizeof(*p_record))) {
-        warning_impl("[!] Could not write the burn record to every MRAM chip\n");
-    }
-#endif
-}
-
-// Reads every battery pack and gives the lowest state of charge among those that read. False if none read.
-static bool read_lowest_pack_soc(float *const p_soc_pct) {
-    fg_reading_t packs[FG_NUM_PACKS];
-    (void)fg_read_all(packs); // warns about each pack that fails
-    bool any_valid = false;
-    for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
-        if (packs[ch].valid && (!any_valid || packs[ch].soc_pct < *p_soc_pct)) {
-            *p_soc_pct = packs[ch].soc_pct;
-            any_valid = true;
-        }
-    }
-    return any_valid;
-}
-
 /* ---------- REFLASH RECORD IN MRAM ---------- */
 
-// Kept after the burn record, in its region: both are main.c's boot bookkeeping
-#define REFLASH_RECORD_OFFSET 0x100u
+// Kept after the burn record (burn.c), in its region: both are boot bookkeeping
+#define REFLASH_RECORD_OFFSET BURN_RECORD_REGION_BYTES
 
 // Boots on which the bootloader repaired flash from the MRAM golden copy
 typedef struct {
@@ -206,7 +69,6 @@ typedef struct {
     uint32_t timestamps[8]; // newest first: the last UTC the ADCS task saved before that reflash's reset, 0 if none
 } reflash_record_t;
 
-_Static_assert(MRAM_RECORD_OVERHEAD + sizeof(burn_record_t) <= REFLASH_RECORD_OFFSET, "the burn record runs into the reflash record");
 _Static_assert(REFLASH_RECORD_OFFSET + MRAM_RECORD_OVERHEAD + sizeof(reflash_record_t) <= MRAM_BURN_RECORD_SIZE,
                "the reflash record must fit its MRAM region");
 
@@ -388,94 +250,21 @@ void pvdx_main(void) {
         warning("Failed to enable the I2C_SENSORS bus\n");
     }
 
-    // BURN SEQUENCE
-
 #ifdef NO_MRAM
     warning_impl("[!] NO_MRAM build: MRAM is never touched, and nothing persists across reboots\n");
 #else
     // The only mram_map_init() call; everything else uses mram_map_status()
     mram_status_t mram_status = mram_map_init();
-    for (uint8_t mram = 1; mram <= 3; mram++) {
+    for (uint8_t mram = 1; mram <= MRAM_CHIP_COUNT; mram++) {
         if (get_mram_state(mram_status, mram) != MRAM_STATE_OK) {
             warning_impl("[!] MRAM%u failed to initialize; the burn record relies on the other modules\n", mram);
         }
     }
 #endif
 
-    burn_record_t burn_record = load_burn_record();
-    burn_record.boot_count++;
-
-    // BEFORE-FLIGHT: remove
-    burn_record.burned = true;
-
-    save_burn_record(&burn_record);
-    // Called outside info(): in RELEASE builds info() compiles out, but this should always be printed
-    info_impl("[+] Boot %lu; burn wire %s (%lu attempts), %lu s of the burn wait and %lu s of the charge wait done\n",
-              (unsigned long)burn_record.boot_count, burn_record.burned ? "burned" : "not burned", (unsigned long)burn_record.burn_attempts,
-              (unsigned long)burn_record.elapsed_wait_s, (unsigned long)burn_record.charge_wait_s);
-
-    if (!burn_record.burned) {
-        // Wait out the rest of BURN_WAIT_MINUTES, saving progress every BURN_RECORD_SAVE_PERIOD_S so that a reboot
-        // resumes the wait instead of restarting it. BURN_WAIT_MINUTES * 60 must be a multiple of the save period.
-        while (burn_record.elapsed_wait_s < BURN_WAIT_MINUTES * 60u) {
-            wait_seconds_feeding_watchdog(BURN_RECORD_SAVE_PERIOD_S);
-            burn_record.elapsed_wait_s += BURN_RECORD_SAVE_PERIOD_S;
-            save_burn_record(&burn_record);
-            info("Burn wait: %lu/%lu s\n", (unsigned long)burn_record.elapsed_wait_s, (unsigned long)(BURN_WAIT_MINUTES * 60u));
-        }
-
-        // Then wait for the packs to charge, saving progress like the wait above
-        if (init_fuel_gauges() != SUCCESS) {
-            warning_impl("[!] Not every fuel gauge answered; the burn goes by the packs that read\n");
-        }
-        while (true) {
-            float soc_pct = 0.0f;
-            const bool soc_read = read_lowest_pack_soc(&soc_pct);
-            if (soc_read && soc_pct >= BURN_MIN_SOC_PCT) {
-                info_impl("[+] Lowest battery pack at %ld m%%: charged enough to burn\n", (long)(soc_pct * 1000.0f));
-                break;
-            }
-            if (burn_record.charge_wait_s >= BURN_MAX_CHARGE_WAIT_MINUTES * 60u) {
-                warning_impl("[!] Battery packs not charged to %ld%% after %u minutes; burning anyway\n", (long)BURN_MIN_SOC_PCT,
-                             BURN_MAX_CHARGE_WAIT_MINUTES);
-                break;
-            }
-            if (soc_read) {
-                info("Charge wait: lowest pack at %ld m%%, %lu/%lu s\n", (long)(soc_pct * 1000.0f),
-                     (unsigned long)burn_record.charge_wait_s, (unsigned long)(BURN_MAX_CHARGE_WAIT_MINUTES * 60u));
-            } else {
-                warning("Charge wait: no battery pack read, %lu/%lu s\n", (unsigned long)burn_record.charge_wait_s,
-                        (unsigned long)(BURN_MAX_CHARGE_WAIT_MINUTES * 60u));
-            }
-            wait_seconds_feeding_watchdog(BURN_RECORD_SAVE_PERIOD_S);
-            burn_record.charge_wait_s += BURN_RECORD_SAVE_PERIOD_S;
-            save_burn_record(&burn_record);
-        }
-
-        // Recorded before burning, so that a reboot mid-burn shows up as an attempt
-        burn_record.burn_attempts++;
-        save_burn_record(&burn_record);
-
-// BEFORE-FLIGHT: define macro
-#ifdef BURN_SEQUENCE_FIRE_BURN_WIRE
-        // stuff commented out for utmost safety
-
-        // BEFORE-FLIGHT: uncomment and test
-        // gpio_set_pin_level(BURN, true);
-
-        info_impl("[+] Burn pin (PB29) on for %d s (attempt %lu)\n", BURN_ON_FOR_SECONDS, (unsigned long)burn_record.burn_attempts);
-        wait_seconds_feeding_watchdog(BURN_ON_FOR_SECONDS);
-
-        // BEFORE-FLIGHT: uncomment and test
-        // gpio_set_pin_level(BURN, false);
-
-        burn_record.burned = 1;
-        save_burn_record(&burn_record);
-        info_impl("[+] Burn pin (PB29) off; burn recorded in MRAM\n");
-#else
-        info_impl("[+] BURN_SEQUENCE_FIRE_BURN_WIRE is not defined: burn wire not fired\n");
-#endif
-    }
+    // The burn record and, in a WIPE_BURN_RECORD build, the wipe (never returns); then the burn attempts, if not all done
+    burn_init();
+    burn_deploy();
 
     spi_m_sync_enable(&SPI_MAGNETOMETER_GYRO);
 
@@ -497,21 +286,9 @@ void pvdx_main(void) {
 
     /* ---------- DEVICE CHECKS ---------- */
 
-    configure_camera_rtt_channel();
-
     bool at_least_one_failed = check_all_devices_on_startup();
     info("AT_LEAST_ONE_DEVICE_FAILED: %d\n", at_least_one_failed);
     (void)at_least_one_failed; // unused when info() compiles out
-
-    /* ---------- POST-BURN STEPS, TWO MINUTES APART ---------- */
-
-#if BURN_SEQUENCE_UHF_MODE == BURN_UHF_MODE_LINK
-    wait_minutes_before(POST_BURN_STEP_MINUTES, "the UHF tx/rx link");
-    burn_uhf_link();
-#elif BURN_SEQUENCE_UHF_MODE == BURN_UHF_MODE_BEACON
-    wait_minutes_before(POST_BURN_STEP_MINUTES, "UHF beacons");
-    burn_uhf_beacon();
-#endif
 
     // Initialize a mutex wrapping the shared PVDX task list struct
     task_list_mutex = xSemaphoreCreateMutexStatic(&task_list_mutex_buffer);

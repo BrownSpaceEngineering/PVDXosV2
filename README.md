@@ -214,6 +214,28 @@ There are 3 build types. Each one rebuilds the bootloader and creates `flash.bin
 
 > **Note:** If you for some reason need to build the OS with the old pin-config for use with the old Grand Central devboard, rename the `ASF_grand_central` dir to `ASF` after first temporarily name the normal `ASF` dir to something else (maybe `ASF_new`), but never commit/push any name changes to main.
 
+## Before flight: clearing the burn record
+
+The burn sequence (`src/burn/burn.c`) keeps its progress (boot count, the mission clock since leaving the ISS, attempts
+made, whether the 30 h burn ran) in a record in MRAM (`MRAM_REGION_BURN_RECORD`). It sits outside the golden copies, so reflashing never
+resets it, and J-Link can't reach MRAM. Builds without `BURN_SEQUENCE` (`src/globals.h`) skip the burn
+sequence and leave the record alone, but anything left there by an armed or older build would make the flight build skip
+the deploy wait or some of the burn attempts. So, last thing before flight:
+
+1. Build the wipe with `make release WIPE_BURN_RECORD=1` (or `make dev WIPE_BURN_RECORD=1`) and flash it with
+   `make flash_to_mram`. It has to become the golden copy: the bootloader rewrites any flash block that differs from
+   MRAM, so with `flash.jlink` the old image would run instead. In the RTT log, confirm
+   `[+] Wipe: burn record wiped on all 3 MRAM chips`. A `[!] Wipe: MRAM<n> NOT wiped` line means stop and find out why:
+   a record left on one chip is copied back to the others.
+2. Build the flight image (`make release`, with `BURN_SEQUENCE` defined and every `BEFORE-FLIGHT` step
+   done) and flash it with `make flash_to_mram`. Don't reset or power off until the bootloader has finished copying it
+   into MRAM: `tools/mram_refresh.sh status` shows the progress and the request cleared at the end.
+3. Confirm the flight build's boot line shows a fresh record:
+   `[+] Boot 1; 0 s since leaving the ISS; 0 of 4 burn attempts done (last at 0 s); 30 h burn not done`.
+4. Power off promptly. The mission clock saves its progress every minute (`BURN_RECORD_SAVE_PERIOD_S`), so each minute
+   the flight build runs takes a minute off its waits in orbit (30 minutes before the first attempt if the packs are
+   charged, 4 hours if not). If it ran for long, start again from step 1.
+
 ## Setting Up a Brand New Metro M4 Grand Central Devboard
 
 The Grand Central runs on an Atmel SAMD51P20A, which has a `BOOTPROT` fuse protecting the flash area of the bootloader. If you have a factory-new board, you will need to clear the `BOOTPROT` fuse to allow your J-Link to flash code onto the board.

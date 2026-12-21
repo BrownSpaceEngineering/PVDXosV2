@@ -10,9 +10,7 @@
 #include "arducam_driver.h"
 #include <string.h> // For memcpy
 #include "arducam_registers.h"
-#ifndef BURN_SEQUENCE
-    #include "camera_task.h" // camera_stop_requested()
-#endif
+#include "camera_task.h" // camera_stop_requested()
 #include "checks/device_checks.h"
 #include "jpeg_restart.h"
 #include "mram_map.h"
@@ -383,10 +381,7 @@ static size_t fifo_read(void *ctx, uint8_t *buf, size_t cap) {
         ardu_xfer.size = n;
         spi_m_sync_transfer(&SPI_CAMERA, &ardu_xfer);
         p_reader->remaining -= n;
-#ifndef BURN_SEQUENCE
-        // Left out of the burn sequence: p_camera_task would pull the whole OS task list into that build
         watchdog_checkin(p_camera_task);
-#endif
     }
     return n;
 }
@@ -405,13 +400,11 @@ typedef struct {
 
 static bool write_mram(void *ctx, const uint8_t *buf, size_t len) {
     mram_writer_t *p_writer = ctx;
-    #ifndef BURN_SEQUENCE
     // The task manager is suspending the camera task and waits only a few seconds for it: abandon the capture (the
     // image info stays cleared, so no partial image is left)
     if (camera_stop_requested()) {
         return false;
     }
-    #endif
     if (p_writer->offset + len > ARDUCAM_MRAM_IMAGE_SIZE ||
         !mram_region_write(MRAM_REGION_CAMERA, ARDUCAM_MRAM_IMAGE_OFFSET + p_writer->offset, buf, len)) {
         return false;
@@ -491,11 +484,9 @@ status_t capture_mram(void) {
     fifo_read_begin(&reader, len);
     const jpeg_restart_result_t result = jpeg_add_restart_markers(fifo_read, &reader, write_mram, &writer, &out_len);
     fifo_read_end();
-    #ifndef BURN_SEQUENCE
     if (result == JPEG_RESTART_WRITE_FAILED && camera_stop_requested()) {
         return ERROR_TASK_DISABLED; // Abandoned by write_mram(), not an MRAM failure
     }
-    #endif
     if (result == JPEG_RESTART_WRITE_FAILED) {
         warning("camera: Failed to write the image to MRAM\n");
         return ERROR_WRITE_FAILED;

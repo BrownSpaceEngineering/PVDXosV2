@@ -72,6 +72,20 @@ ifeq ($(FLAT_SAT),1)
     BUILD_TAGS += flat_sat
 endif
 
+# `make dev WIPE_BURN_RECORD=1` (or `release`, and from the top-level Makefile) builds the pre-flight wipe: right after
+# MRAM init it zeroes the burn record region (the burn and reflash records) on all three MRAM chips, logs the
+# result for each chip, and idles forever without starting the OS. See "Before flight" in README.md.
+ifeq ($(WIPE_BURN_RECORD),1)
+    ifneq ($(filter test,$(MAKECMDGOALS)),)
+        $(error WIPE_BURN_RECORD can't be used for a test build: it never reaches the tests)
+    endif
+    ifneq ($(NO_MRAM),)
+        $(error WIPE_BURN_RECORD can't be used with NO_MRAM: it wipes MRAM)
+    endif
+    CFLAGS += -DWIPE_BURN_RECORD
+    BUILD_TAGS += wipe_burn_record
+endif
+
 # Map src/foo/bar.c -> build/foo/bar.o so artifacts don't clutter src
 export OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
@@ -240,6 +254,7 @@ dev:
 	&& echo " ---  THIS IS THE DEV BUILD! --- " \
 	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
+	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 release: clean #Might as well clean before compiling the release build
@@ -250,7 +265,8 @@ release: clean #Might as well clean before compiling the release build
 	&& cp -f ../ASF/gcc/PVDXos.elf ./ \
 	&& echo " ---  Finished Building PVDXos  --- " \
 	&& echo " --- THIS IS THE RELEASE BUILD! --- " \
-	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",)
+	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",) \
+	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),&& echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- ",)
 
 # The selected tests are part of the build type, so changing TESTS forces a rebuild
 test:
