@@ -334,6 +334,7 @@ void pvdx_main(void) {
     /* ---------- START FREERTOS SCHEDULER ---------- */
 
     // Start the scheduler
+    logging_scheduler_starting();
     vTaskStartScheduler();
     fatal("vTaskStartScheduler Returned! -- Should never happen!\n");
 }

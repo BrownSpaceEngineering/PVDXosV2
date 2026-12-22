@@ -69,6 +69,9 @@ void info_impl(char *string, ...);
 void debug_impl(const char *string, ...);
 
 void set_log_level(log_level_t level);
+// main() calls this just before vTaskStartScheduler(): from then on each message is written with the scheduler
+// suspended, so messages from different tasks can't interleave
+void logging_scheduler_starting(void);
 log_level_t get_log_level();
 
 #define fatal_on_error(status, msg)                                                                                                        \
