@@ -65,6 +65,13 @@ ifneq ($(NO_MRAM),)
     BUILD_TAGS += no_mram
 endif
 
+# `make dev BEACON_1MIN=1` (also `test` and `release`, and from the top-level Makefile) beacons every minute instead of
+# every 10 minutes (UHF_BEACON_PERIOD_MS in tasks/uhf_radio/uhf_radio_task.h), for the bench.
+ifeq ($(BEACON_1MIN),1)
+    CFLAGS += -DBEACON_1MIN
+    BUILD_TAGS += beacon_1min
+endif
+
 # `make dev FLAT_SAT=1` (also `test` and `release`, and from the top-level Makefile) builds for the flat sat, whose
 # hardware differs from the flight boards (e.g. the PVD DAC divider resistors in drivers/pmb/pvd_dac.h).
 ifeq ($(FLAT_SAT),1)
@@ -253,6 +260,7 @@ dev:
 	&& echo " --- Finished Building PVDXos --- " \
 	&& echo " ---  THIS IS THE DEV BUILD! --- " \
 	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
+	$(if $(filter beacon_1min,$(BUILD_TAGS)),echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- " &&,) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
 	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
@@ -264,6 +272,7 @@ release: clean #Might as well clean before compiling the release build
 	@cp -f ../ASF/gcc/PVDXos.bin ./ \
 	&& cp -f ../ASF/gcc/PVDXos.elf ./ \
 	&& echo " ---  Finished Building PVDXos  --- " \
+	$(if $(filter beacon_1min,$(BUILD_TAGS)),&& echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- ",) \
 	&& echo " --- THIS IS THE RELEASE BUILD! --- " \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",) \
 	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),&& echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- ",)
@@ -277,6 +286,7 @@ test:
 	&& cp -f ../ASF/gcc/PVDXos.bin ./ \
 	&& echo " ---   Finished Building PVDXos   --- " \
 	&& echo " --- THIS IS THE UNIT TEST BUILD! --- " \
+	$(if $(filter beacon_1min,$(BUILD_TAGS)),&& echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- ",) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",)
 
 # Clean target

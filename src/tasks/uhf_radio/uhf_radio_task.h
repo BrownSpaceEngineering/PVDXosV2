@@ -47,12 +47,17 @@
 
 // PUSP link timing. TODO: tune on hardware. The retry period must cover a whole round trip: our frame's airtime, the
 // ground station's RX/TX turnaround and its reply's airtime
-#define UHF_RETRY_MS 1000          // How long a handshake state waits for a reply before re-sending
-#define UHF_MAX_RETRIES 5          // Re-sends before a handshake state gives up and goes back to LISTEN
-#define UHF_LINK_TIMEOUT_MS 30000  // A link with no valid packet from the ground for this long drops back to LISTEN
-#define UHF_TX_WINDOW_MS 10000     // Longest ESTABLISH_SEND keeps the turn before yielding, if CFDP never says it's done
-#define UHF_BEACON_PERIOD_MS 60000 // Time from the end of one beacon burst to the start of the next
-#define UHF_BEACON_BURST_MS 10000  // How long BEACON keeps re-sending the beacon frame
+#define UHF_RETRY_MS 1000             // How long a handshake state waits for a reply before re-sending
+#define UHF_MAX_RETRIES 5             // Re-sends before a handshake state gives up and goes back to LISTEN
+#define UHF_LINK_TIMEOUT_MS 30000     // A link with no valid packet from the ground for this long drops back to LISTEN
+#define UHF_TX_WINDOW_MS 10000        // Longest ESTABLISH_SEND keeps the turn before yielding, if CFDP never says it's done
+// Time from the end of one beacon burst to the start of the next: 10 min, or 1 min with `make ... BEACON_1MIN=1` (bench)
+#ifdef BEACON_1MIN
+    #define UHF_BEACON_PERIOD_MS 60000UL
+#else
+    #define UHF_BEACON_PERIOD_MS 600000UL
+#endif
+#define UHF_BEACON_BURST_MS 10000     // How long BEACON keeps re-sending the beacon frame
 #define UHF_TX_TIMEOUT_MS 500
 // Shortest time from the end of a frame from the ground to our next transmission, so that a half-duplex ground station
 // is receiving again. pvdx_trx.py (gr-osmosdr) is deaf for about 0.55-0.62 s after its burst: gr-osmosdr sends about
