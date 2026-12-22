@@ -431,11 +431,22 @@ static status_t perovskite_run_sweep(void) {
         return ERROR_PROCESSING_FAILED;
     }
 
+    // One line for the whole sweep: each pixel's own flags are in the saved sweep
     perovskite_flag_pixels(&sweep);
+    _Static_assert(PEROVSKITE_PIXEL_COUNT <= 16, "a pixel mask must fit in 16 bits");
+    uint16_t flagged_pixels = 0;
+    uint8_t flags_seen = 0;
+    uint32_t flagged_count = 0;
     for (uint8_t pixel = 0; pixel < PEROVSKITE_PIXEL_COUNT; pixel++) {
         if (sweep.pixel_flags[pixel] != 0) {
-            warning("perovskite: px %u flagged 0x%02x\n", pixel, sweep.pixel_flags[pixel]);
+            flagged_pixels |= (uint16_t)(1U << pixel);
+            flags_seen |= sweep.pixel_flags[pixel];
+            flagged_count++;
         }
+    }
+    if (flagged_count > 0) {
+        warning("perovskite: %lu of %u pixels flagged (pixels 0x%04x, flags 0x%02x)\n", (unsigned long)flagged_count,
+                (unsigned)PEROVSKITE_PIXEL_COUNT, flagged_pixels, flags_seen);
     }
 
     status_t status = perovskite_save_sweep();

@@ -81,7 +81,8 @@ void perovskite_checkin(void);
 void perovskite_set_step_count(uint32_t step_count);
 
 // Sets every pixel's PEROVSKITE_FLAG_* bits but PEROVSKITE_FLAG_ROUTE_FAILED (set while measuring, and kept) from its
-// samples. Called on each sweep before it is saved; only reads the sweep, so it is safe to test on a made-up one
+// samples. Called on each sweep before it is saved. Writes only p_sweep->pixel_flags, with no hardware or MRAM access, so
+// it is safe to test on a made-up sweep
 void perovskite_flag_pixels(perovskite_sweep_t *p_sweep);
 
 // Reads back the sweep saved in a slot. SUCCESS only if the slot holds a complete sweep that passes its CRC.
