@@ -448,6 +448,8 @@ static status_t perovskite_run_sweep(void) {
         warning("perovskite: %lu of %u pixels flagged (pixels 0x%04x, flags 0x%02x)\n", (unsigned long)flagged_count,
                 (unsigned)PEROVSKITE_PIXEL_COUNT, flagged_pixels, flags_seen);
     }
+    (void)flagged_pixels; // unused when warning() compiles out
+    (void)flags_seen;
 
     status_t status = perovskite_save_sweep();
     if (status != SUCCESS) {
