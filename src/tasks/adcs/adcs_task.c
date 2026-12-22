@@ -29,6 +29,7 @@
 #include "task_list.h"
 #include "tasks/adcs/adcs_persist.h"
 #include "tasks/fuel_gauge/fuel_gauge_task.h"
+#include "tasks/uhf_radio/uhf_radio_task.h"
 #include "telemetry/telemetry.h"
 #include "utc.h"
 
@@ -54,6 +55,14 @@
 // usually be enough on the first check
 #define ADCS_MAG_CONVERSION_MS 8
 #define ADCS_MAG_MAX_EXTRA_CHECKS 10
+
+// The SCH16T sets its frames' status bits while the UHF PA transmits (on the flat sat nearly every flagged frame fell
+// in a beacon burst or a transmit turn). Such a read is a bad sample, not a failed gyro, so it is only reported (which
+// re-checks the gyro, resetting it) once no good reading has come for longer than this
+#define ADCS_GYRO_FLAGGED_GRACE_MS (2 * UHF_BEACON_BURST_MS)
+// Flagged readings come in short streaks through every transmission, so after the first warning of a boot they're only
+// counted, and the count is logged this often (if there were any)
+#define ADCS_GYRO_FLAGGED_REPORT_MS 60000u
 
 // TODO(blocked on hardware team): confirm these are V/R (the current at 100% duty); lower safety limits would get exceeded
 static const float MTQ_FULL_DUTY_CURRENT_A[3] = {0.156f, 0.156f, 0.104f};
@@ -616,17 +625,50 @@ status_t adcs_read_magnetometer(float *const mag_tesla) {
 }
 
 status_t adcs_read_gyro(float *const gyro_rad_s) {
+    // Since the last good reading (or the first flagged one): flagged frames only count as a failure after the grace
+    static TickType_t good_or_reported;
+    static uint32_t flagged_streak;
+    // Flagged readings since the last report, and when that was (0: no warning yet this boot)
+    static uint32_t flagged_unreported;
+    static TickType_t last_report;
+
     SCH1_result_t reading;
     const status_t result = gyro_read(&reading);
 
+    const TickType_t now = xTaskGetTickCount();
+    if (last_report != 0 && flagged_unreported != 0 && now - last_report >= pdMS_TO_TICKS(ADCS_GYRO_FLAGGED_REPORT_MS)) {
+        info("adcs: gyro flagged %lu readings in the last %lu s\n", (unsigned long)flagged_unreported,
+             (unsigned long)((now - last_report) / configTICK_RATE_HZ));
+        flagged_unreported = 0;
+        last_report = now;
+    }
+
     if (result != SUCCESS) {
         telemetry_update_gyro_data(NULL);
-        handle_read_failure(GYROSCOPE_ID, "gyro");
+        if (result != ERROR_READ_FAILED) {
+            handle_read_failure(GYROSCOPE_ID, "gyro");
+        } else {
+            if (last_report == 0) {
+                warning("adcs: gyro flagged its readings (frame and status bits in the debug log), skipping them\n");
+                last_report = now;
+            } else {
+                flagged_unreported++;
+            }
+            if (flagged_streak++ == 0) {
+                good_or_reported = good_or_reported == 0 ? now : good_or_reported;
+            }
+            if (now - good_or_reported > pdMS_TO_TICKS(ADCS_GYRO_FLAGGED_GRACE_MS)) {
+                handle_read_failure(GYROSCOPE_ID, "gyro");
+                good_or_reported = now;
+            }
+        }
         for (size_t i = 0; i < 3; i++) {
             gyro_rad_s[i] = NAN;
         }
         return result;
     }
+    flagged_streak = 0;
+    good_or_reported = now;
     telemetry_update_gyro_data(&reading);
 
     // Left in the gyro chip's own axes: body() maps them to the body frame itself (sensor_frames.h)
@@ -697,7 +739,9 @@ void adcs_drive_magnetorquers(const float *const currents) {
 
     // TODO(blocked on hardware team): confirm positive duty gives a positive moment; a reversed coil makes B-dot spin us up
     mtq_set_all(duty[0], duty[1], duty[2]);
-    debug("adcs: magnetorquer duty [x,y,z]: [%f,%f,%f] at %ld mC\n", duty[0], duty[1], duty[2], (long)(temp_c * 1000.0f));
+    // In thousandths: the logging printf has no %f
+    debug("adcs: magnetorquer duty [x,y,z]: [%ld,%ld,%ld]/1000 at %ld mC\n", (long)(duty[0] * 1000.0f), (long)(duty[1] * 1000.0f),
+          (long)(duty[2] * 1000.0f), (long)(temp_c * 1000.0f));
 }
 
 // Saturate instead of wrapping, so a full counter reads as "at least this many"
