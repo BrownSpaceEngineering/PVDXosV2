@@ -14,6 +14,12 @@
 #include "image_buffer_PVDX.h"
 #include "os_delay.h"
 
+// SPI clock to the SSD1362 (10 MHz at most: 100 ns clock cycle, SSD1362 datasheet table 12-4). Atmel Start leaves
+// SERCOM1 at 50 kHz, at which one frame (DISPLAY_BUFFER_SIZE, 8 KB) takes 1.3 s: soak 20261213T200959Z's display task
+// spent 10 s setting up and showing the stored image without a watchdog check-in, and the watchdog reset the board
+#define DISPLAY_SPI_HZ 3000000u
+_Static_assert(CONF_GCLK_SERCOM1_CORE_FREQUENCY % (2 * DISPLAY_SPI_HZ) == 0, "DISPLAY_SPI_HZ must divide the SERCOM1 clock");
+
 // Buffer for SPI command transactions. The display is write-only, so nothing is received (the HAL discards
 // MISO when rxbuf is NULL), and display_update() sends display_buffer directly instead of copying it here.
 uint8_t spi_tx_buffer[DISPLAY_SPI_CMD_BUFFER_SIZE] = {0x00};
@@ -177,6 +183,10 @@ status_t display_off(void) {
  * \returns `status_t`, whether the operation was successful
  */
 status_t init_display_hardware(void) {
+    // spi_m_sync_set_baudrate() takes the BAUD register value, not a frequency (SAMD51 datasheet 35.6.2.3), and only
+    // while the SPI is disabled
+    spi_m_sync_disable(&SPI_DISPLAY);
+    spi_m_sync_set_baudrate(&SPI_DISPLAY, CONF_GCLK_SERCOM1_CORE_FREQUENCY / (2 * DISPLAY_SPI_HZ) - 1);
     spi_m_sync_enable(&SPI_DISPLAY); // if you forget this line, this function returns -20
 
     // Reset the display by setting RST to low (it should be high during normal operation)
