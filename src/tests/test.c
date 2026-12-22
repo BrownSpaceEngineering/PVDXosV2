@@ -24,6 +24,7 @@
 #include "logging.h"
 #include "os_delay.h"
 #include "states.h"
+#include "tasks/perovskite/perovskite_task.h"
 #include "telemetry/telemetry.h"
 #include "tests/test_jpeg.h"
 #include "tests/test_pusp.h"
@@ -55,6 +56,7 @@ void test_float(void);
 void test_mram(void);
     #endif
 void test_pmb(void);
+void test_perovskite_flags(void);
 void test_states_power(void);
     #ifdef TEST_STATES
 void test_states_transitions(void);
@@ -71,6 +73,7 @@ void tests_run(void) {
     test_uslp();
     #endif
     #ifdef TEST_PMB
+    test_perovskite_flags();
     test_pmb();
     #endif
     #ifdef TEST_FLOAT
@@ -177,6 +180,25 @@ void test_spp(void) {
                     "sec_only secondary header\n");
     PVDX_ASSERT_MSG(view.data == &sec_only[sizeof(sec_only)], "sec_only data\n");
 
+    // Telecommand: the same octets as with_sec, but the 4 after the timestamp are the password, not boot_timestamp
+    uint8_t tc_sec[sizeof(with_sec)];
+    memcpy(tc_sec, with_sec, sizeof(with_sec));
+    tc_sec[0] |= 0x10;
+    err = spp_packet_parse(&view, tc_sec, sizeof(tc_sec));
+    PVDX_ASSERT_MSG(!err && view.secondary_header.timestamp == 0x01020304 && view.secondary_header.boot_timestamp == 0 &&
+                        memcmp(view.secondary_header.password, &with_sec[10], SPP_SECONDARY_HEADER_PASSWORD_SIZE) == 0 &&
+                        memcmp(view.secondary_header.callsign, "BSEBSE", SPP_SECONDARY_HEADER_CALLSIGN_SIZE) == 0,
+                    "tc_sec secondary header\n");
+
+    // Serializing what was parsed gives back the same octets, for both layouts
+    uint8_t out[sizeof(with_sec)];
+    size_t out_len = 0;
+    err = spp_packet_serialize(&view.header, &view.secondary_header, view.data, 3, out, sizeof(out), &out_len);
+    PVDX_ASSERT_MSG(!err && out_len == sizeof(tc_sec) && memcmp(out, tc_sec, sizeof(tc_sec)) == 0, "telecommand round trip\n");
+    err = spp_packet_parse(&view, with_sec, sizeof(with_sec)) ||
+        spp_packet_serialize(&view.header, &view.secondary_header, view.data, 3, out, sizeof(out), &out_len);
+    PVDX_ASSERT_MSG(!err && out_len == sizeof(with_sec) && memcmp(out, with_sec, sizeof(with_sec)) == 0, "telemetry round trip\n");
+
     // Bytes after the end given by the packet data length field are ignored
     uint8_t padded[sizeof(with_sec) + 4] = {0};
     memcpy(padded, with_sec, sizeof(with_sec));
@@ -218,6 +240,10 @@ void test_cfdp(void) {
 
     test_log("entity_id_len: %d\n", header.entity_id_len);
     PVDX_ASSERT(header.entity_id_len == 1 && "entity_id_len");
+
+    // 8-byte entity IDs don't fit in a uint32_t (and used to wrap the 3-bit length to 0)
+    uint8_t raw_header_id8[4 + 8 + 1 + 8] = {0x20, 0x00, 0x00, 0x70};
+    PVDX_ASSERT(cfdp_pdu_header_parse(raw_header_id8, sizeof(raw_header_id8), &header) < 0 && "8-byte entity id rejected");
 
     test_log("cfdp header parse error (too short) test:\n");
     ret = cfdp_pdu_header_parse(raw_header, 3, &header);
@@ -309,6 +335,14 @@ void test_cfdp(void) {
 
     test_log("cfdp fin filestore response len: %u\n", fin.filestore_responses.len);
     PVDX_ASSERT(fin.filestore_responses.len == 0 && "finished filestore resp len");
+
+    // finished with no filestore response TLV, which is optional
+    test_log("cfdp fin without filestore tlv parse test:\n");
+    uint8_t raw_fin_bare[] = {0x03};
+    ret = cfdp_pdu_finished_parse(raw_fin_bare, sizeof(raw_fin_bare), &fin);
+    test_log("return value: %d\n", ret);
+    PVDX_ASSERT(ret == 1 && "bare finished parse return");
+    PVDX_ASSERT(fin.condition_code == CFDP_COND_NOERROR && fin.filestore_responses.len == 0 && "bare finished fields");
 
     // finished error
     test_log("cfdp fin error parse test:\n");
@@ -2051,6 +2085,57 @@ static int test_pmb_sanity(void) {
     int failures = (tests_total - tests_passed) - failed_before;
     test_log("--- pmb sanity: %d check(s) failed ---\n", failures);
     return failures;
+}
+
+// Checks perovskite_flag_pixels() on a made-up sweep (no hardware): one pixel per kind of fault, the rest healthy
+static perovskite_sweep_t test_sweep;
+
+void test_perovskite_flags(void) {
+    test_log("----- testing perovskite pixel flags -----\n");
+    perovskite_sweep_t *s = &test_sweep;
+    memset(s, 0, sizeof(*s));
+    s->step_count = 8;
+
+    // Healthy pixels: a falling IV curve, offset per pixel so no two match
+    for (uint8_t px = 0; px < PEROVSKITE_PIXEL_COUNT; px++) {
+        for (uint32_t step = 0; step < PEROVSKITE_STEP_COUNT; step++) {
+            s->current[px][step] = step < s->step_count ? (int16_t)(4000 - 400 * (int32_t)step + 50 * px) : PEROVSKITE_SAMPLE_INVALID;
+        }
+    }
+    // px 1: route failed, so nothing measured
+    s->pixel_flags[1] = PEROVSKITE_FLAG_ROUTE_FAILED;
+    for (uint32_t step = 0; step < s->step_count; step++) {
+        s->current[1][step] = PEROVSKITE_SAMPLE_INVALID;
+    }
+    s->current[2][3] = PEROVSKITE_SAMPLE_INVALID; // px 2: one failed step
+    for (uint32_t step = 0; step < s->step_count; step++) {
+        s->current[3][step] = (int16_t)((step % 2) ? 2 : -2); // px 3: open, noise around 0
+        s->current[4][step] = (int16_t)(1500 + (step % 2));   // px 4: doesn't follow the voltage
+        s->current[6][step] = (int16_t)(s->current[5][step] + 1); // px 6: copy of px 5 (stuck mux)
+    }
+    s->current[7][0] = 32767; // px 7: saturated
+
+    perovskite_flag_pixels(s);
+
+    PVDX_ASSERT_MSG(s->pixel_flags[0] == 0, "perovskite healthy pixel unflagged\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[1] == (PEROVSKITE_FLAG_ROUTE_FAILED | PEROVSKITE_FLAG_STEP_FAILED), "perovskite route failed\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[2] == PEROVSKITE_FLAG_STEP_FAILED, "perovskite step failed\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[3] == PEROVSKITE_FLAG_DEAD, "perovskite dead pixel\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[4] == PEROVSKITE_FLAG_FLAT, "perovskite flat pixel\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[5] == PEROVSKITE_FLAG_DUPLICATE && s->pixel_flags[6] == PEROVSKITE_FLAG_DUPLICATE,
+                    "perovskite duplicate pixels\n");
+    PVDX_ASSERT_MSG(s->pixel_flags[7] == PEROVSKITE_FLAG_CLIPPED, "perovskite clipped pixel\n");
+    bool rest_clear = true;
+    for (uint8_t px = 8; px < PEROVSKITE_PIXEL_COUNT; px++) {
+        rest_clear = rest_clear && s->pixel_flags[px] == 0;
+    }
+    PVDX_ASSERT_MSG(rest_clear, "perovskite other pixels unflagged\n");
+
+    // Flags come from the samples alone: a second run gives the same flags
+    s->pixel_flags[0] = PEROVSKITE_FLAG_DEAD;
+    perovskite_flag_pixels(s);
+    PVDX_ASSERT_MSG(s->pixel_flags[0] == 0 && s->pixel_flags[1] == (PEROVSKITE_FLAG_ROUTE_FAILED | PEROVSKITE_FLAG_STEP_FAILED),
+                    "perovskite flags recomputed, route kept\n");
 }
 
 void test_pmb(void) {

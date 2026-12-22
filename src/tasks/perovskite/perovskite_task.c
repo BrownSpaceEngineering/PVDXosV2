@@ -313,6 +313,7 @@ static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
     const bool pixel_routed = status == SUCCESS && selected == pixel;
     if (!pixel_routed) {
         warning("perovskite: Failed to select pixel %u (status=%d, selected=%u)\n", pixel, status, selected);
+        sweep.pixel_flags[pixel] |= PEROVSKITE_FLAG_ROUTE_FAILED;
         hardware_ready = false;
     }
 
@@ -355,6 +356,84 @@ static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
     return result;
 }
 
+/* ---------- PIXEL CHECKS ---------- */
+
+static bool perovskite_sample_valid(int16_t sample) {
+    return sample != PEROVSKITE_SAMPLE_INVALID;
+}
+
+static int32_t perovskite_abs(int32_t value) {
+    return value < 0 ? -value : value;
+}
+
+// Whether two pixels' curves agree within PEROVSKITE_DUPLICATE_LSB at every step both measured, and they share at
+// least PEROVSKITE_MIN_CHECKED_STEPS of them
+static bool perovskite_curves_match(const int16_t *p_a, const int16_t *p_b, uint32_t steps) {
+    uint32_t compared = 0;
+    for (uint32_t step = 0; step < steps; step++) {
+        if (!perovskite_sample_valid(p_a[step]) || !perovskite_sample_valid(p_b[step])) {
+            continue;
+        }
+        if (perovskite_abs((int32_t)p_a[step] - (int32_t)p_b[step]) > PEROVSKITE_DUPLICATE_LSB) {
+            return false;
+        }
+        compared++;
+    }
+    return compared >= PEROVSKITE_MIN_CHECKED_STEPS;
+}
+
+void perovskite_flag_pixels(perovskite_sweep_t *p_sweep) {
+    uint32_t steps = p_sweep->step_count;
+    if (steps > PEROVSKITE_STEP_COUNT) {
+        steps = PEROVSKITE_STEP_COUNT;
+    }
+
+    for (uint8_t pixel = 0; pixel < PEROVSKITE_PIXEL_COUNT; pixel++) {
+        const int16_t *p_samples = p_sweep->current[pixel];
+        uint8_t flags = p_sweep->pixel_flags[pixel] & PEROVSKITE_FLAG_ROUTE_FAILED;
+        uint32_t valid = 0;
+        bool dead = true;
+        int32_t lowest = INT16_MAX;
+        int32_t highest = INT16_MIN;
+
+        for (uint32_t step = 0; step < steps; step++) {
+            if (!perovskite_sample_valid(p_samples[step])) {
+                flags |= PEROVSKITE_FLAG_STEP_FAILED;
+                continue;
+            }
+            const int32_t sample = p_samples[step];
+            valid++;
+            dead = dead && perovskite_abs(sample) <= PEROVSKITE_DEAD_LSB;
+            lowest = sample < lowest ? sample : lowest;
+            highest = sample > highest ? sample : highest;
+            if (perovskite_abs(sample) >= PEROVSKITE_CLIP_LSB) {
+                flags |= PEROVSKITE_FLAG_CLIPPED;
+            }
+        }
+
+        if (valid > 0 && dead) {
+            flags |= PEROVSKITE_FLAG_DEAD;
+        } else if (valid >= PEROVSKITE_MIN_CHECKED_STEPS && highest - lowest <= PEROVSKITE_FLAT_LSB) {
+            flags |= PEROVSKITE_FLAG_FLAT;
+        }
+        p_sweep->pixel_flags[pixel] = flags;
+    }
+
+    // Constant curves (DEAD or FLAT) match each other anyway and are already flagged, so they aren't compared
+    const uint8_t constant = PEROVSKITE_FLAG_DEAD | PEROVSKITE_FLAG_FLAT;
+    for (uint8_t a = 0; a < PEROVSKITE_PIXEL_COUNT; a++) {
+        for (uint8_t b = a + 1U; b < PEROVSKITE_PIXEL_COUNT; b++) {
+            if ((p_sweep->pixel_flags[a] & constant) || (p_sweep->pixel_flags[b] & constant)) {
+                continue;
+            }
+            if (perovskite_curves_match(p_sweep->current[a], p_sweep->current[b], steps)) {
+                p_sweep->pixel_flags[a] |= PEROVSKITE_FLAG_DUPLICATE;
+                p_sweep->pixel_flags[b] |= PEROVSKITE_FLAG_DUPLICATE;
+            }
+        }
+    }
+}
+
 /**
  * Measures a whole sweep and saves it to the slot at next_slot. Only moves on to the next slot if the sweep was saved:
  * a stop or reboot partway leaves MRAM untouched.
@@ -380,6 +459,26 @@ static status_t perovskite_run_sweep(void) {
         warning("perovskite: Every step failed, not keeping the sweep\n");
         return ERROR_PROCESSING_FAILED;
     }
+
+    // One line for the whole sweep: each pixel's own flags are in the saved sweep
+    perovskite_flag_pixels(&sweep);
+    _Static_assert(PEROVSKITE_PIXEL_COUNT <= 16, "a pixel mask must fit in 16 bits");
+    uint16_t flagged_pixels = 0;
+    uint8_t flags_seen = 0;
+    uint32_t flagged_count = 0;
+    for (uint8_t pixel = 0; pixel < PEROVSKITE_PIXEL_COUNT; pixel++) {
+        if (sweep.pixel_flags[pixel] != 0) {
+            flagged_pixels |= (uint16_t)(1U << pixel);
+            flags_seen |= sweep.pixel_flags[pixel];
+            flagged_count++;
+        }
+    }
+    if (flagged_count > 0) {
+        warning("perovskite: %lu of %u pixels flagged (pixels 0x%04x, flags 0x%02x)\n", (unsigned long)flagged_count,
+                (unsigned)PEROVSKITE_PIXEL_COUNT, flagged_pixels, flags_seen);
+    }
+    (void)flagged_pixels; // unused when warning() compiles out
+    (void)flags_seen;
 
     status_t status = perovskite_save_sweep();
     if (status != SUCCESS) {

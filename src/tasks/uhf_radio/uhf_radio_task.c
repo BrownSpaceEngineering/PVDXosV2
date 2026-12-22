@@ -20,6 +20,7 @@
 #include "tasks/adcs/adcs_task.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
+#include "uplink_password.h"
 
 #define AT86_RF_IRQ_WAKEUP (1u << 0)
 #define AT86_RF_IRQ_TRXRDY (1u << 1)
@@ -72,6 +73,10 @@ static bool heard_ground;
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
 _Static_assert(SPP_SECONDARY_HEADER_CALLSIGN_SIZE == CALLSIGN_LENGTH, "SPP callsign field must fit GROUND_CALLSIGN");
+
+// Checked along with the callsign. Never log it
+static const uint8_t uplink_password[] = UPLINK_PASSWORD;
+_Static_assert(sizeof(uplink_password) == SPP_SECONDARY_HEADER_PASSWORD_SIZE, "UPLINK_PASSWORD must be 4 bytes");
 
 /**
  * Sets up IRQs for the At86
@@ -218,6 +223,12 @@ static void uhf_rx_classify(uhf_rx_t *out) {
         return;
     }
 
+    // The ground station's callsign is in the secondary header, so a packet without one can't be from the ground station
+    if (!packet_view.header.secondary_header_flag) {
+        warning("Radio: dropping space packet without a secondary header\n");
+        return;
+    }
+
     // data_length also counts the secondary header, which spp_packet_parse has already checked fits in the packet
     size_t len = (size_t)packet_view.header.data_length + 1;
     if (packet_view.header.secondary_header_flag) {
@@ -225,6 +236,11 @@ static void uhf_rx_classify(uhf_rx_t *out) {
 
         if (memcmp(packet_view.secondary_header.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) != 0) {
             warning("Radio: dropping space packet with non-ground station callsign\n");
+            return;
+        }
+
+        if (memcmp(packet_view.secondary_header.password, uplink_password, sizeof(uplink_password)) != 0) {
+            warning("Radio: dropping space packet with the wrong password\n");
             return;
         }
 

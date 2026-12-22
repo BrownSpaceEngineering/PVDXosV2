@@ -314,6 +314,11 @@ static void handle_eof_pdu(cfdp_transaction_t *txn, const uint8_t *pdu_data, uin
         return;
     }
 
+    if (eof.filesize > CFDP_FILE_BUFF_SZ) {
+        info("disregarding eof with file size larger than max buffer size: %lu\n", eof.filesize);
+        return;
+    }
+
     txn->file_size = eof.filesize;
     txn->expected_checksum = eof.checksum;
     reset_timer(cfdp_mem.inactivity_timer_handle);
@@ -406,15 +411,23 @@ static void handle_ack_pdu(cfdp_transaction_t *txn, const uint8_t *pdu_data, siz
     cfdp_pdu_ack_t ack;
     cfdp_pdu_ack_parse(pdu_data, pdu_data_sz, &ack);
 
+    // Only the ACK we're waiting for stops the retransmits, or a stray one would leave us waiting with nothing resent
+    bool eof_ack = ack.directive_code == CFDP_DIR_EOF && txn->state == CFDP_SEND_STATE_WAIT_ACK;
+    bool fin_ack = ack.directive_code == CFDP_DIR_FINISHED && txn->state == CFDP_RECV_STATE_WAIT_FIN_ACK;
+    if (!eof_ack && !fin_ack) {
+        info("cfdp: disregarding ack for directive %u\n", ack.directive_code);
+        return;
+    }
+
     disarm_retransmit(txn);
     txn->ack_retransmit_counter = 0;
 
     info("cfdp: eof/fin condition code: %d\n", ack.condition_code);
 
-    if (ack.directive_code == CFDP_DIR_EOF && txn->direction == CFDP_SEND) {
+    if (eof_ack) {
         txn->state = txn->reliable_mode ? CFDP_SEND_STATE_WAIT_FIN : CFDP_SEND_STATE_DONE;
         txn->eof_acked = true;
-    } else if (ack.directive_code == CFDP_DIR_FINISHED && txn->direction == CFDP_RECV) {
+    } else {
         if (ack.condition_code != CFDP_COND_NOERROR) {
             txn->state = CFDP_RECV_STATE_ERR;
         } else {
@@ -482,6 +495,7 @@ static void handle_nak_pdu(cfdp_transaction_t *txn, const uint8_t *pdu_data, siz
         return;
     }
 
+    bool want_metadata = false;
     size_t nak_body_sz = pdu_data_sz;
     uint32_t seg_count = (nak_body_sz - 8) / 8;
     for (uint32_t i = 0; i < seg_count && i < CFDP_MAX_SEGMENT_REQUESTS; i++) {
@@ -489,7 +503,7 @@ static void handle_nak_pdu(cfdp_transaction_t *txn, const uint8_t *pdu_data, siz
         cfdp_pdu_segment_request_t seg;
         cfdp_pdu_segment_request_parse(s, 8, &seg);
         if (seg.start_offset == 0 && seg.end_offset == 0) {
-            txn->state = CFDP_SEND_STATE_METADATA_SEND;
+            want_metadata = true;
         } else if (seg.start_offset >= seg.end_offset || seg.end_offset > txn->file_size) {
             // cfdp_resend copies these offsets straight out of file_data, so they must lie within the file
             warning("cfdp: dropping out of range nak segment (start=%lu end=%lu size=%lu)\n", seg.start_offset, seg.end_offset,
@@ -498,7 +512,10 @@ static void handle_nak_pdu(cfdp_transaction_t *txn, const uint8_t *pdu_data, siz
             cfdp_nak_buf_push(&txn->nak_buf, seg);
         }
     }
-    if (txn->eof_acked) {
+    // METADATA_SEND moves on to FILE_SEND, which resends the segments pushed above
+    if (want_metadata) {
+        txn->state = CFDP_SEND_STATE_METADATA_SEND;
+    } else if (txn->eof_acked) {
         txn->state = CFDP_SEND_STATE_WAIT_FIN;
     } else {
         txn->state = CFDP_SEND_STATE_FILE_SEND;
@@ -554,6 +571,12 @@ void cfdp_process_pdu(uint8_t *raw, size_t sz, uint8_t vcid) {
         return;
     }
 
+    // USLP's frame check already covers the PDU, so we don't support CFDP's own CRC
+    if (header.crc) {
+        warning("cfdp: dropping pdu with a CRC\n");
+        return;
+    }
+
     header_size = (size_t)bytes_read;
     pdu_data = raw + header_size;
 
@@ -569,6 +592,10 @@ void cfdp_process_pdu(uint8_t *raw, size_t sz, uint8_t vcid) {
     if (header.pdu_type == 0) {
         dir_code = raw[header_size];
         pdu_data++;
+        if (pdu_data_sz == 0) {
+            info("pdu too short, no directive code!");
+            return;
+        }
         pdu_data_sz--;
     }
 
@@ -584,6 +611,7 @@ void cfdp_process_pdu(uint8_t *raw, size_t sz, uint8_t vcid) {
                     cfdp_pdu_finished_t fin;
                     if (cfdp_pdu_finished_parse(pdu_data, pdu_data_sz, &fin) < 0) {
                         warning("cfdp: unable to parse finished PDU\n");
+                        return; // fin isn't filled in; the ground resends the FIN until it gets our ACK
                     }
                     cfdp_send_stale_ack(&header, fin.condition_code);
                     info("cfdp: sending stale ack for txn id: %d\n", header.transaction_seq);
