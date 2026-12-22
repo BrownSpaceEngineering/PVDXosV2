@@ -37,11 +37,16 @@ int cfdp_pdu_header_parse(const uint8_t *raw, size_t len, cfdp_pdu_header_t *out
     out->pdu_data_length = ((uint16_t)raw[1] << 8) | raw[2];
 
     out->segmentation_control = (raw[3] >> 7) & 0x01;
-    out->entity_id_len = ((raw[3] >> 4) & 0x07) + 1;
+    // Lengths are encoded minus one, so they run 1-8. IDs and seq nums are held in a uint32_t, so longer ones are rejected
+    // (and an 8 would wrap to 0 in the 3-bit entity_id_len)
+    uint8_t id_len = ((raw[3] >> 4) & 0x07) + 1;
     out->segment_metadata_field = (raw[3] >> 3) & 0x01;
     uint8_t seq_len = (raw[3] & 0x07) + 1;
+    if (id_len > 4 || seq_len > 4)
+        return -1;
+    out->entity_id_len = id_len;
 
-    size_t header_len = 4 + out->entity_id_len + seq_len + out->entity_id_len;
+    size_t header_len = 4 + id_len + seq_len + id_len;
 
     if (len < header_len)
         return -1;
@@ -49,19 +54,19 @@ int cfdp_pdu_header_parse(const uint8_t *raw, size_t len, cfdp_pdu_header_t *out
     const uint8_t *pos = raw + 4;
 
     out->source_entity_id = 0;
-    for (size_t i = 0; i < 4 && i < out->entity_id_len; i++) {
+    for (size_t i = 0; i < id_len; i++) {
         out->source_entity_id |= (uint32_t)pos[i] << (24 - i * 8);
     }
-    pos += out->entity_id_len;
+    pos += id_len;
 
     out->transaction_seq = 0;
-    for (size_t i = 0; i < 4 && i < seq_len; i++) {
+    for (size_t i = 0; i < seq_len; i++) {
         out->transaction_seq |= (uint32_t)pos[i] << (24 - i * 8);
     }
     pos += seq_len;
 
     out->dest_entity_id = 0;
-    for (size_t i = 0; i < 4 && i < out->entity_id_len; i++) {
+    for (size_t i = 0; i < id_len; i++) {
         out->dest_entity_id |= (uint32_t)pos[i] << (24 - i * 8);
     }
 
@@ -81,7 +86,7 @@ int cfdp_pdu_metadata_parse(const uint8_t *raw, size_t len, cfdp_pdu_metadata_t 
     out->file_length = ((uint32_t)raw[1] << 24) | ((uint32_t)raw[2] << 16) | ((uint32_t)raw[3] << 8) | raw[4];
 
     uint8_t src_len = raw[5];
-    if ((uint8_t)len < 6 + src_len + 1)
+    if (len < 6 + (size_t)src_len + 1)
         return -1;
     out->source_id = (src_len > 0) ? raw[6] : 0;
 
@@ -186,7 +191,7 @@ int cfdp_pdu_finished_parse(const uint8_t *raw, size_t len, cfdp_pdu_finished_t 
     if (raw == NULL || out == NULL)
         return -1;
 
-    if (len < 3)
+    if (len < 1)
         return -2;
 
     out->condition_code = (raw[0] >> 4) & 0x0F;
@@ -194,20 +199,20 @@ int cfdp_pdu_finished_parse(const uint8_t *raw, size_t len, cfdp_pdu_finished_t 
     out->delivery_code = (raw[0] >> 2) & 0x01;
     out->file_status = raw[0] & 0x03;
 
-    // filestore responses
+    // filestore responses are optional
     cfdp_view_init_empty(&out->filestore_responses);
-    uint8_t filestore_responses_type = raw[1];
-    uint8_t filestore_responses_len = raw[2];
-
-    if (filestore_responses_type != CFDP_TLV_FILESTORE_RESPONSE || len < 3 + (size_t)filestore_responses_len) {
-        return -3;
+    size_t fault_entity_id_offset = 1;
+    if (len > 1 && raw[1] == CFDP_TLV_FILESTORE_RESPONSE) {
+        if (len < 3)
+            return -3;
+        uint8_t filestore_responses_len = raw[2];
+        if (len < 3 + (size_t)filestore_responses_len)
+            return -3;
+        if (filestore_responses_len > 0) {
+            cfdp_view_init(&out->filestore_responses, raw + 3, filestore_responses_len);
+        }
+        fault_entity_id_offset = 3 + filestore_responses_len;
     }
-
-    if (filestore_responses_len > 0) {
-        cfdp_view_init(&out->filestore_responses, raw + 3, filestore_responses_len);
-    }
-
-    size_t fault_entity_id_offset = 3 + filestore_responses_len;
 
     // fault location
     cfdp_view_init_empty(&out->fault_entity_id);
@@ -451,12 +456,12 @@ int cfdp_send_metadata_nak(cfdp_pdu_header_t *header) {
 
     uint8_t direction = 0b1;
     uint8_t mode = header->transmission_mode;
-    uint8_t crc_present = header->crc;
+    uint8_t crc_present = 0; // we never append a PDU CRC
     uint8_t large_file = header->largefile;
 
     buff[0] = (0b001 << 5) | (direction << 3) | (mode << 2) | (crc_present << 1) | large_file | 0b0;
 
-    uint16_to_big_endian(16, buff + 1);
+    uint16_to_big_endian(sizeof(buff) - 16, buff + 1); // everything after the 16-byte header
 
     uint8_t has_segment_metadata = header->segment_metadata_field;
     buff[3] = 0b00110011 | ((has_segment_metadata & 0x1) << 3); // fix :(
@@ -538,7 +543,7 @@ int cfdp_send_reject_fin(const cfdp_pdu_header_t *header, const cfdp_pdu_metadat
 
     uint8_t direction = 0b1;
     uint8_t mode = header->transmission_mode;
-    uint8_t crc_present = header->crc;
+    uint8_t crc_present = 0; // we never append a PDU CRC
     uint8_t large_file = header->largefile;
 
     buff[0] = (0b001 << 5) | (direction << 3) | (mode << 2) | (crc_present << 1) | large_file | 0b0;
@@ -665,8 +670,8 @@ int cfdp_send_stale_ack(const cfdp_pdu_header_t *header, uint8_t condition_code)
 
     uint8_t buff[19];
 
-    buff[0] = 0b00100000 | ((header->transmission_mode & 0b1) << 2) | ((header->crc & 0b1) << 1) | (header->largefile & 0b1);
-    // Version 1 (001)) : 1, Towards Reciever (0) : 1, Transmission Mode (0/1) : 1, CRC (0/1) : 1, Large File (0/1) : 1.
+    buff[0] = 0b00100000 | ((header->transmission_mode & 0b1) << 2) | (header->largefile & 0b1); // no PDU CRC
+    // Version 1 (001)) : 1, Towards Reciever (0) : 1, Transmission Mode (0/1) : 1, CRC (0) : 1, Large File (0/1) : 1.
 
     uint16_to_big_endian(0x3, &buff[1]); // dir code: 1 byte + pdu len: 2 bytes
 
