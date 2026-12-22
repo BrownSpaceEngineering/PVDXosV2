@@ -18,7 +18,8 @@
 /*
  * MRAM layout (little-endian). A sweep is measured into RAM, then saved as one MRAM record (see mram_map.h) in one of
  * PEROVSKITE_SLOT_COUNT slots of the perovskite region, overwriting the oldest sweep. A sweep cut short is never saved,
- * so its slot keeps the sweep it already had.
+ * so its slot keeps the sweep it already had. A record of another size (from firmware with another perovskite_sweep_t)
+ * reads as an empty slot and is overwritten in turn.
  */
 #define PEROVSKITE_SLOT_COUNT 8U            // Newest sweeps kept in MRAM
 #define PEROVSKITE_SLOT_SIZE 0xA00U         // Room for one record holding a perovskite_sweep_t
@@ -33,7 +34,29 @@ typedef struct {
     uint16_t reserved;      // 0
     // Pixel current in INA226_CURRENT_LSB_NA (250 nA) units, positive when the pixel sources current
     int16_t current[PEROVSKITE_PIXEL_COUNT][PEROVSKITE_STEP_COUNT];
+    uint8_t pixel_flags[PEROVSKITE_PIXEL_COUNT]; // PEROVSKITE_FLAG_* bits for each pixel, see perovskite_flag_pixels()
 } perovskite_sweep_t;
+
+/*
+ * Bits of perovskite_sweep_t.pixel_flags: a check of each pixel's curve, so the ground can tell a curve it can trust
+ * from one of a broken cell or a broken measurement chain. They only mark a pixel: its samples are kept as measured.
+ * 0 means the curve passed every check. A pixel left in shadow (pointing) can also read DEAD or FLAT, so compare with
+ * the attitude at the sweep's timestamp before writing a cell off.
+ */
+#define PEROVSKITE_FLAG_ROUTE_FAILED (1U << 0) // The mux didn't confirm this pixel was selected: no step was measured
+#define PEROVSKITE_FLAG_STEP_FAILED (1U << 1)  // At least one of the step_count steps is PEROVSKITE_SAMPLE_INVALID
+#define PEROVSKITE_FLAG_DEAD (1U << 2)         // Every valid sample within PEROVSKITE_DEAD_LSB of 0: open or disconnected
+#define PEROVSKITE_FLAG_FLAT (1U << 3)         // Not DEAD, but the current spans at most PEROVSKITE_FLAT_LSB: ignores the voltage
+#define PEROVSKITE_FLAG_CLIPPED (1U << 4)      // A sample at the INA226's limit (|I| >= PEROVSKITE_CLIP_LSB): shorted cell
+#define PEROVSKITE_FLAG_DUPLICATE (1U << 5)    // Within PEROVSKITE_DUPLICATE_LSB of another pixel at every step: stuck mux
+// Bits 6-7: free
+
+// Thresholds of the checks, in INA226_CURRENT_LSB_NA (250 nA) units. First guesses: tune them on the PMB's real curves
+#define PEROVSKITE_DEAD_LSB 4          // 1 uA
+#define PEROVSKITE_FLAT_LSB 8          // 2 uA from the lowest sample to the highest
+#define PEROVSKITE_CLIP_LSB 32000      // About 8 mA: the INA226 saturates at 32767 LSB (81.92 mV across 10 ohm)
+#define PEROVSKITE_DUPLICATE_LSB 2     // 0.5 uA
+#define PEROVSKITE_MIN_CHECKED_STEPS 2 // FLAT and DUPLICATE need at least this many valid samples to compare
 
 // Keep the TCB above the downward-growing stack, as with the other tasks.
 typedef struct {
@@ -56,6 +79,11 @@ void perovskite_checkin(void);
 // PEROVSKITE_STEP_COUNT. Set from the TAKE_IV_CURVE uplink once the pass ends. Kept in RAM only: back to
 // PEROVSKITE_STEP_COUNT on reboot. Safe to call from any task
 void perovskite_set_step_count(uint32_t step_count);
+
+// Sets every pixel's PEROVSKITE_FLAG_* bits but PEROVSKITE_FLAG_ROUTE_FAILED (set while measuring, and kept) from its
+// samples. Called on each sweep before it is saved. Writes only p_sweep->pixel_flags, with no hardware or MRAM access, so
+// it is safe to test on a made-up sweep
+void perovskite_flag_pixels(perovskite_sweep_t *p_sweep);
 
 // Reads back the sweep saved in a slot. SUCCESS only if the slot holds a complete sweep that passes its CRC.
 status_t perovskite_load_sweep(uint8_t slot, perovskite_sweep_t *p_sweep);
