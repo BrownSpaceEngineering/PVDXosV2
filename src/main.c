@@ -317,8 +317,11 @@ void pvdx_main(void) {
     #if defined(UNITTEST)
     cm_args.frequency = 1;
     #endif
-    #if defined(DEVBUILD)  // set to 0 for now for ease of debugging
-    cm_args.frequency = 0; // Bitflips per second
+    #if defined(DEVBUILD)
+        #ifndef COSMIC_MONKEY_HZ // make dev COSMIC_MONKEY_HZ=<n> turns it on, for the soak's RAM bit flip runs
+            #define COSMIC_MONKEY_HZ 0
+        #endif
+    cm_args.frequency = COSMIC_MONKEY_HZ; // Bit flips per second
     #endif
 
     TaskHandle_t cosmic_monkey_task_handle =
