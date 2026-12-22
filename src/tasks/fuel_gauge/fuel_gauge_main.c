@@ -71,10 +71,7 @@ void main_fuel_gauge(void *pvParameters) {
         device_recheck_if_due(EPS_ID);
 
         fg_reading_t packs[FG_NUM_PACKS];
-        status_t rs = fg_read_all(packs);
-        if (rs != SUCCESS) {
-            warning("fuel_gauge: fg_read_all failed for at least one pack (status=%d)\n", rs);
-        }
+        (void)fg_read_all(packs); // warns when a pack starts failing, and logs when it reads again
         // Floats printed as integer milli-units to avoid relying on %f in printf.
         // The battery level for the state machine is the lowest state of charge among the packs that read
         bool any_valid = false;
@@ -84,8 +81,7 @@ void main_fuel_gauge(void *pvParameters) {
         for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
             fg_reading_t *p = &packs[ch];
             if (!p->valid) {
-                warning("fuel_gauge: pack %u no data\n", ch);
-                continue;
+                continue; // fg_read_all() has logged it
             }
             telemetry_update_eps_data(ch, p->soc_pct, p->pack_voltage, p->current_a, p->temp_c);
             debug("fuel_gauge: pack %u SOC=%ld m%%  Vpack=%ld mV  I=%ld mA  T=%ld mC\n", ch, (long)(p->soc_pct * 1000.0f),

@@ -339,7 +339,8 @@ bool check_fuel_gauges(void) {
     if (init_fuel_gauges() == SUCCESS) {
         return true;
     }
-    for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
+    // A mux that didn't answer leaves every gauge out of reach: trying each again would only hold the bus longer
+    for (uint8_t ch = 0; ch < FG_NUM_PACKS && fg_mux_reachable(); ch++) {
         uint16_t devname = 0;
         if (fg_read_raw(ch, MAX17205_REG_DEVNAME, &devname) == SUCCESS) {
             return true;
