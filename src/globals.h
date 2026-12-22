@@ -18,30 +18,17 @@
 
 /* ---------- BUILD MODE ---------- */
 
-// Comment out to build the normal OS instead of the burn sequence (device checks, 30 min wait, wait for battery
-// charge, burn pin on, post-burn steps, idle; see main.c). Defined here rather than in main.c so that drivers can see
-// it too.
+// Uncomment to arm the burn sequence in src/burn/burn.c (deploy wait, hourly attempts, the 30 h burn). Left commented
+// out, bench boots skip it and write only boot_count to the burn record in MRAM, leaving the rest as it was.
 // #define BURN_SEQUENCE
 
-// Uncomment to let the burn sequence actually fire the burn wire once the wait is over. Left commented out, the wait and
-// its MRAM record still run, but the burn pin is never driven and the burn is never recorded as done.
-// #define BURN_SEQUENCE_FIRE_BURN_WIRE
-
-// Uncomment to make the burn sequence's startup camera check also capture a picture over RTT channel 2
-#define BURN_SEQUENCE_CAMERA_CHECK_CAPTURE
-
-// UHF settings shared by the radio task and the burn sequence's UHF, so the two can't drift apart
+// UHF settings
 #define UHF_FREQ_HZ 437765000UL
 #define UHF_TX_POWER 10 // RF09_PAC.TXPWR, 0-31 in 1 dB steps (31 is about +14.5 dBm out of the AT86RF215)
 
-#define BURN_UHF_MODE_BEACON 0
-#define BURN_UHF_MODE_LINK 1
-#define BURN_UHF_MODE_OFF 2
-#define BURN_SEQUENCE_UHF_MODE BURN_UHF_MODE_OFF
-
 // Comment out to save perovskite sweeps to MRAM. While defined, the perovskite task only logs its readings over RTT
 // and never touches MRAM, so nothing it measures survives a reboot.
-#define PEROVSKITE_LOG_ONLY
+// #define PEROVSKITE_LOG_ONLY
 
 /* ---------- LOGGING CONSTANTS ---------- */
 
@@ -51,7 +38,22 @@
     #define DEFAULT_LOG_LEVEL DEBUG // The default log level for the system for debug and unit test builds
 #endif
 
-#define SEGGER_RTT_LOG_BUFFER_SIZE 2048 // How big the RTT buffer is for logging (this buffer is flushed to the host regularly)
+// How big the RTT buffer is for logging (the host drains it regularly; lines that don't fit are dropped). Dev builds log
+// at DEBUG, faster than a 2 KB buffer drains, so they get a bigger one. RAM is tight, and nobody reads RTT in orbit
+#ifdef DEVBUILD
+    #define SEGGER_RTT_LOG_BUFFER_SIZE 16384
+#else
+    #define SEGGER_RTT_LOG_BUFFER_SIZE 2048
+#endif
+
+/* ---------- CALLSIGNS ---------- */
+
+// Each is 6 characters, padded with spaces if shorter, and is sent and compared exactly as written (no terminator)
+#define SAT_CALLSIGN "AC1VL "    // The satellite's own: in every frame it sends (SPP downlinks)
+#define GROUND_CALLSIGN "AC1VL " // The ground station's: an uplink (file or SPP packet) is refused without it
+#define CALLSIGN_LENGTH 6
+_Static_assert(sizeof(SAT_CALLSIGN) - 1 == CALLSIGN_LENGTH, "SAT_CALLSIGN must be 6 characters, padded with spaces");
+_Static_assert(sizeof(GROUND_CALLSIGN) - 1 == CALLSIGN_LENGTH, "GROUND_CALLSIGN must be 6 characters, padded with spaces");
 
 /* ---------- TASK CONSTANTS ---------- */
 

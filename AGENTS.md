@@ -44,8 +44,13 @@ Adafruit Grand Central development board.
   is not zeroed at startup, so `main()` calls `SEGGER_RTT_Init()` first.
   `src/main.c` initializes Atmel Start hardware and logging, logs the boot
   record, runs startup checks, tasks, and FreeRTOS. The reflash task
-  (`src/tasks/reflash/`) checks stage 1 and the stage-2 copies at startup and
-  every six hours, and rewrites any that fail their CRC or ECC from MRAM.
+  (`src/tasks/reflash/`) checks stage 1 and the stage-2 copies every hour
+  (`REFLASH_INTERVAL_MS` in `src/states.h`, first about an hour after boot,
+  when the state machine is in IDLE), and rewrites from MRAM any that fail
+  their CRC or ECC check. A stage-2 copy with a corrected single-bit ECC
+  error is rewritten even though it matches the golden copy; stage 1 is
+  rewritten only when it really differs, since a reset mid-write bricks the
+  board.
 - `ASF/` is generated Atmel Start/HAL/FreeRTOS support. Drivers are under
   `src/drivers/`, CCSDS protocols under `src/ccsds/`, and numerical routines
   under `src/linalg/`. Host-only utilities are under `scripts/`.
@@ -102,7 +107,18 @@ PVDXos, with every MRAM user skipping its reads and writes under
 plant (`src/tasks/adcs/adcs_mock.c`) instead of its sensors and magnetorquers.
 `FLAT_SAT=1` (allowed with `dev`, `test` and `release`) defines `FLAT_SAT` for
 the flat sat's hardware differences, such as the PVD DAC divider in
-`src/drivers/pmb/pvd_dac.h`.
+`src/drivers/pmb/pvd_dac.h`. `WIPE_BURN_RECORD=1` (allowed with `dev` and
+`release`, not `test` or `NO_MRAM`) builds the pre-flight wipe: right after
+MRAM init it zeroes the burn record region (`MRAM_REGION_BURN_RECORD`: burn
+and reflash records) on all three MRAM chips with `mram_region_erase()`, logs
+each chip's result, and idles forever without starting the OS. The burn
+sequence (`src/burn/burn.c`: first attempt after 30 min with every pack that
+reads above 20%, or after 4 h; then hourly until 4 attempts of 15 s; ADCS
+starts after the last; one more 15 s burn at 30 h, from the task manager)
+runs only when `BURN_SEQUENCE` is defined in `src/globals.h`;
+otherwise boots skip it and write only `boot_count`. `main.c` only calls
+`burn.c`'s functions. The pre-flight procedure that uses the
+wipe build is in README.md ("Before flight: clearing the burn record").
 
 For hardware flashing, start a J-Link GDB server configured for
 `ATSAMD51P20A`, SWD, and port 2331. For J-Link/GDB workflows:

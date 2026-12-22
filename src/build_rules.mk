@@ -6,6 +6,11 @@
 #
 # Keep the compiler invocation in sync with the `%.o: %.c` rule in ASF/gcc/Makefile.
 
+# The ASF Makefile creates the ASF object directories (hal/src, hpl/pm, ...) with its `$(SUB_DIRS)` rule, but no object
+# waits for it, so under -j an ASF file can be compiled before its directory exists. Order-only (after the |), so a
+# directory's timestamp changing never forces a rebuild.
+$(OBJS): | $(SUB_DIRS)
+
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	@$(MK_DIR) "$(@D)"
 	@echo Building file: $<

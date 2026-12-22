@@ -37,31 +37,34 @@
  * offsets in src/tests/test.c in step whenever a field is added, and tell the ground station team: they decode by offset.
  *
  *   offset  size  section
- *        0     1  last bootloader
- *        1    26  magnetometer: revid, bist, raw[3] (int32), gain adjusted[3] (float, uT)
- *       27    12  magnetorquer duty[3] (float, -1..1)
- *       39    36  photodiode raw ADC codes[18] (uint16)
- *       75    25  gyro: raw[3] (int32), rate[3] (float, deg/s), health
- *      100     3  camera: health, last capture succeeded, resolution
- *      103     1  display health
- *      104     1  UHF health
- *      105     5  S-band: health, last transmission timestamp
- *      110    64  EPS: charge, voltage, current, temperature (4 floats each)
- *      174    43  state machine: history[8], transition times[8], input variables[3]
- *      217   113  ADCS (tel_adcs_data_t; its own table is above that struct)
- *      330    64  command timestamps[16]
- *      394    37  MRAM: status, reflash count, reflash timestamps[8]
- *      431    40  OS errors: codes[8], timestamps[8]
- *      471    21  spare (zeros)
+ *        0     1  Boot: stage2_slot
+ *        1     1  Boot: repair
+ *        2     8  Boot: blocks_flagged (uint64)
+ *       10     8  Boot: blocks_unfixed (uint64)
+ *       18    26  magnetometer: revid, bist, raw[3] (int32), gain adjusted[3] (float, uT)
+ *       44    12  magnetorquer duty[3] (float, -1..1)
+ *       56    36  photodiode raw ADC codes[18] (uint16)
+ *       92    25  gyro: raw[3] (int32), rate[3] (float, deg/s), health
+ *      117     3  camera: health, last capture succeeded, resolution
+ *      120     1  display health
+ *      121     1  UHF health
+ *      122     5  S-band: health, last transmission timestamp
+ *      127    64  EPS: charge, voltage, current, temperature (4 floats each)
+ *      191    43  state machine: history[8], transition times[8], input variables[3]
+ *      234   113  ADCS (tel_adcs_data_t; its own table is above that struct)
+ *      347    64  command timestamps[16]
+ *      411    37  MRAM: status, reflash count, reflash timestamps[8]
+ *      448    40  OS errors: codes[8], timestamps[8]
+ *      488     4  spare (zeros)
  *
  * The timestamp and boot timestamp are in the SPP secondary header, not here.
  */
-#define TEL_DOWNLINK_OFF_ADCS 217
+#define TEL_DOWNLINK_OFF_ADCS 234
 #define TEL_DOWNLINK_ADCS_SIZE 113
-#define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE) // 330
-#define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                 // 394
-#define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)         // 431
-#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + 8 + 8 * 4)            // 471
+#define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE) // 347
+#define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                 // 411
+#define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)         // 448
+#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + 8 + 8 * 4)            // 488
 _Static_assert(TEL_DOWNLINK_USED_SIZE <= TELEMETRY_DOWNLINK_SIZE, "the downlink fields don't fit in the downlink");
 
 // Health of a device, sent as one byte
@@ -185,30 +188,30 @@ typedef enum {
  * of the downlink; all of it is big-endian, signed values are two's complement
  *
  *   offset  size  field
- *      217    12  position[3]            float, ECI m
- *      229    12  attitude[3]            float, rotation vector rad
- *      241    12  gyro_bias[3]           float, rad/s
- *      253    24  covariance_diag[6]     float, rad^2 then (rad/s)^2
- *      277     1  opmode
- *      278     1  flags                  TEL_ADCS_FLAG_*
- *      279     2  filter_resets
- *      281     4  tle_epoch_unix_time
- *      285    18  rej_gyro_stuck, rej_gyro_spike, rej_mag_stuck, rej_mag_norm, rej_mag_nan, rej_innovation_gated,
+ *      234    12  position[3]            float, ECI m
+ *      246    12  attitude[3]            float, rotation vector rad
+ *      258    12  gyro_bias[3]           float, rad/s
+ *      270    24  covariance_diag[6]     float, rad^2 then (rad/s)^2
+ *      294     1  opmode
+ *      295     1  flags                  TEL_ADCS_FLAG_*
+ *      296     2  filter_resets
+ *      298     4  tle_epoch_unix_time
+ *      302    18  rej_gyro_stuck, rej_gyro_spike, rej_mag_stuck, rej_mag_norm, rej_mag_nan, rej_innovation_gated,
  *                 rej_null_ptr, rej_bad_dt, rej_pd_total   (uint16 each)
- *      303     3  pd_failing_mask        low 24 bits
- *      306     1  tle_accepted
- *      307     1  tle_rejected
- *      308     1  tle_last_reject
- *      309     2  orbit_fail_streak
- *      311     1  orbit_fail_reason
- *      312     2  gyro_fail_streak
- *      314     6  mag_bias_nT[3]         int16, nT
- *      320     1  flags2                 TEL_ADCS_FLAG2_*
- *      321     1  coil_config            TEL_ADCS_COIL_*
- *      322     3  mag_map[3]             int8 sensor axis codes
- *      325     3  gyro_map[3]            int8 sensor axis codes
- *      327     2  rej_mag_gyro_mismatch  uint16
- *    = 329 last byte; 113 bytes in all
+ *      320     3  pd_failing_mask        low 24 bits
+ *      323     1  tle_accepted
+ *      324     1  tle_rejected
+ *      325     1  tle_last_reject
+ *      326     2  orbit_fail_streak
+ *      328     1  orbit_fail_reason
+ *      329     2  gyro_fail_streak
+ *      331     6  mag_bias_nT[3]         int16, nT
+ *      337     1  flags2                 TEL_ADCS_FLAG2_*
+ *      338     1  coil_config            TEL_ADCS_COIL_*
+ *      339     3  mag_map[3]             int8 sensor axis codes
+ *      342     3  gyro_map[3]            int8 sensor axis codes
+ *      344     2  rej_mag_gyro_mismatch  uint16
+ *    = 346 last byte of the section; 113 bytes in all
  */
 typedef struct {
     float position[3];            // ECI, meters, from the last SGP4 propagation; zero if TEL_ADCS_FLAG_POSITION_VALID is clear
@@ -264,7 +267,14 @@ typedef struct {
 } tel_os_error_data_t;
 
 typedef struct {
-    uint8_t last_bootloader; // bootloader copy that we last booted from
+    uint8_t stage2_slot;    // Stage-2 copy number (1-8), or BOOT_STAGE2_SLOT_*
+    uint8_t repair;         // boot_repair_t; BOOT_REPAIR_DONE is 4
+    uint64_t blocks_flagged; // Bit n: app block n failed CRC or had a flash ECC error
+    uint64_t blocks_unfixed; // Bit n: app block n was still wrong at OS startup
+} tel_boot_data_t;
+
+typedef struct {
+    tel_boot_data_t boot;
     tel_magnetometer_data_t magnetometer;
     tel_magnetorquer_data_t magnetorquer;
     tel_photodiode_data_t photodiode;
@@ -301,11 +311,11 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
 void telemetry_collect(tel_downlink_t *downlink);
 
 /**
- * Updates which bootloader was last booted from in telemetry cache
+ * Copies the current boot's stage-2 slot and repair results into the telemetry cache
  *
- * \param bootloader - Last Bootloader number booted from
+ * \param boot - fields from a valid boot record
  */
-void telemetry_update_last_bootloader(uint8_t bootloader);
+void telemetry_update_boot_data(const tel_boot_data_t *boot);
 
 /**
  * Updates the magnetometer registers inside the telemetry cache

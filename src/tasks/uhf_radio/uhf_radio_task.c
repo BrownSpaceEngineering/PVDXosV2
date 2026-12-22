@@ -65,8 +65,7 @@ static bool heard_ground;
 
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
-// Ground station callsign, checked against the SPP secondary header of every uplinked packet that has one
-static const uint8_t ground_callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE] = {'b', 's', 'e', 'g', 'n', 'd'};
+_Static_assert(SPP_SECONDARY_HEADER_CALLSIGN_SIZE == CALLSIGN_LENGTH, "SPP callsign field must fit GROUND_CALLSIGN");
 
 /**
  * Sets up IRQs for the At86
@@ -214,7 +213,7 @@ static void uhf_rx_classify(uhf_rx_t *out) {
     if (packet_view.header.secondary_header_flag) {
         len -= SPP_SECONDARY_HEADER_SIZE;
 
-        if (memcmp(packet_view.secondary_header.callsign, ground_callsign, sizeof(ground_callsign)) != 0) {
+        if (memcmp(packet_view.secondary_header.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) != 0) {
             warning("Radio: dropping space packet with non-ground station callsign\n");
             return;
         }
@@ -660,14 +659,14 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.fsk.srate = AT86RF215_FSK_SRATE_50;
             bb_conf.fsk.preamble_length = 8;
             bb_conf.fsk.pdtm = 1;
-            bb_conf.fsk.fecs = AT86RF215_FSK_FEC_RSC;
+            bb_conf.fsk.fecs = AT86RF215_FSK_FEC_NRNSC;
             bb_conf.fsk.fecie = 0;
             bb_conf.fsk.rxo = AT86RF215_FSK_RXO_DISABLED;
             bb_conf.fsk.sfd32 = 0;
             bb_conf.fsk.sfdq = 1;
             bb_conf.fsk.sfd = 0; // Transmit with sfd0
-            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_RAW;
-            bb_conf.fsk.csfd1 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.csfd0 = AT86RF215_SFD_CODED_RAW;
+            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_RAW;
             bb_conf.fsk.rawrbit = 1;
             bb_conf.fsk.fskrrxf = UHF_RX_FRAME_LEN;
             bb_conf.fsk.sfd0 = 0x7209;
@@ -893,7 +892,7 @@ static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *w
  * Sends one prepared frame: TXPREP, send, poll until the frame is out. Leaves the radio in TXPREP. Refuses while
  * transmit is disabled. The magnetorquers are off for the whole frame: mtq_quiet_begin() switches them off and waits
  * for their current to decay (MTQ_DECAY_MS after the last one switched off), and ADCS can't switch them on again until
- * mtq_quiet_end(). Not for the burn sequence's beacons, which go out before the scheduler starts.
+ * mtq_quiet_end().
  *
  * \param what names the frame in warnings
  * \return true if the frame was sent within UHF_TX_TIMEOUT_MS (failures are logged)

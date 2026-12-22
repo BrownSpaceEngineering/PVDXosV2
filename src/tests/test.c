@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "boot_record.h"
 #include "ccsds/ccsds.h"
 #include "ccsds/spp.h"
 #include "ccsds/uslp.h"
@@ -25,8 +26,13 @@
 #include "states.h"
 #include "tasks/perovskite/perovskite_task.h"
 #include "telemetry/telemetry.h"
+#include "tests/test_jpeg.h"
 #include "tests/test_pusp.h"
 #include "tests/test_sband.h"
+
+// GROUND_CALLSIGN's 6 characters, to start an uplink with
+#define GROUND_CALLSIGN_BYTES                                                                                                  \
+    GROUND_CALLSIGN[0], GROUND_CALLSIGN[1], GROUND_CALLSIGN[2], GROUND_CALLSIGN[3], GROUND_CALLSIGN[4], GROUND_CALLSIGN[5]
 
 // src/Makefile only compiles src/tests into `make test` builds. The UNITTEST guard stays as a backstop, since the tests
 // use hooks (test_mem, uslp_test_last_frame) that only unit test builds have. Which tests run is chosen in tests_run();
@@ -92,6 +98,9 @@ void tests_run(void) {
     #endif
     #ifdef TEST_SBAND
     test_sband();
+    #endif
+    #ifdef TEST_JPEG
+    test_jpeg();
     #endif
     test_log("test results: %d/%d passed", tests_passed, tests_total);
 }
@@ -889,7 +898,12 @@ void test_telemetry_downlink(void) {
     bool err;
 
     memset(&downlink, 0, sizeof(downlink));
-    downlink.last_bootloader = 2;
+    downlink.boot = (tel_boot_data_t){
+        .stage2_slot = 2,
+        .repair = BOOT_REPAIR_DONE,
+        .blocks_flagged = 0x4102030405060708ULL,
+        .blocks_unfixed = 0x4002000400060008ULL,
+    };
     downlink.magnetometer.revid_register = 0x5A;
     downlink.magnetometer.bist_register = 0xA5;
     downlink.magnetometer.raw_readings[0] = 1;
@@ -934,7 +948,10 @@ void test_telemetry_downlink(void) {
     // The expected bytes below were generated with Python's struct module, independently of telemetry.c.
     // Each assert costs RAM in the test image, so rather than comparing every byte, these check one section
     // near the start, one in the middle, and the last field, which together pin down every field's size and order
-    // Magnetometer, right after the 1-byte last bootloader
+    const uint8_t expected_boot[] = {0x02, 0x04,
+                                     0x41, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+                                     0x40, 0x02, 0x00, 0x04, 0x00, 0x06, 0x00, 0x08};
+    // Magnetometer, right after the 18-byte Boot section
     uint8_t expected_mag[] = {0x5A, 0xA5,                                                              // revid, bist
                               0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFE, 0x12, 0x34, 0x56, 0x78,  // raw
                               0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00}; // gain adjusted
@@ -962,26 +979,26 @@ void test_telemetry_downlink(void) {
     err = telemetry_downlink_serialize(&downlink, buf, sizeof(buf));
     PVDX_ASSERT_MSG(!err, "downlink serialize\n");
     PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 492, "downlink is a 512-byte packet minus its 20 bytes of SPP headers\n");
-    PVDX_ASSERT_MSG(buf[0] == 2, "downlink last bootloader (no spp headers or timestamps)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[1], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
-    PVDX_ASSERT_MSG(buf[73] == 0xAB && buf[74] == 0xCD, "downlink last photodiode (uint16)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[105], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
-    PVDX_ASSERT_MSG(buf[210] == 0x55 && buf[211] == 0x66 && buf[212] == 0x77 && buf[213] == 0x88,
+    PVDX_ASSERT_MSG(memcmp(buf, expected_boot, sizeof(expected_boot)) == 0, "downlink boot bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[18], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
+    PVDX_ASSERT_MSG(buf[90] == 0xAB && buf[91] == 0xCD, "downlink last photodiode (uint16)\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[122], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
+    PVDX_ASSERT_MSG(buf[227] == 0x55 && buf[228] == 0x66 && buf[229] == 0x77 && buf[230] == 0x88,
                     "downlink last transition time (uint32)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[277], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[285], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[314], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[294], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[302], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[331], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
     // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
-    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 217 && TEL_DOWNLINK_OFF_COMMANDS == 330 && TEL_DOWNLINK_OFF_MRAM == 394 &&
-                        TEL_DOWNLINK_OFF_OS_ERRORS == 431 && TEL_DOWNLINK_USED_SIZE == 471,
+    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 234 && TEL_DOWNLINK_OFF_COMMANDS == 347 && TEL_DOWNLINK_OFF_MRAM == 411 &&
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 448 && TEL_DOWNLINK_USED_SIZE == 488,
                     "downlink layout table\n");
-    PVDX_ASSERT_MSG(buf[390] == 0xCA && buf[391] == 0xFE && buf[392] == 0xBA && buf[393] == 0xBE,
+    PVDX_ASSERT_MSG(buf[407] == 0xCA && buf[408] == 0xFE && buf[409] == 0xBA && buf[410] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
-    PVDX_ASSERT_MSG(buf[394] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[467] == 0x11 && buf[468] == 0x22 && buf[469] == 0x33 && buf[470] == 0x44, "downlink last os error timestamp\n");
+    PVDX_ASSERT_MSG(buf[411] == 0x39, "downlink mram status (1 byte)\n");
+    PVDX_ASSERT_MSG(buf[484] == 0x11 && buf[485] == 0x22 && buf[486] == 0x33 && buf[487] == 0x44, "downlink last os error timestamp\n");
 
     bool spare_zeroed = true;
-    for (size_t i = 471; i < TELEMETRY_DOWNLINK_SIZE; i++) {
+    for (size_t i = 488; i < TELEMETRY_DOWNLINK_SIZE; i++) {
         spare_zeroed = spare_zeroed && buf[i] == 0;
     }
     PVDX_ASSERT_MSG(spare_zeroed, "downlink spare bytes zeroed\n");
@@ -994,26 +1011,26 @@ void test_telemetry_downlink(void) {
 }
 
     // Offsets of fields in a serialized downlink, from the order in telemetry_downlink_serialize()
-    #define TEL_OFF_LAST_BOOTLOADER 0
-    #define TEL_OFF_MAG_RAW 3   // after revid and bist
-    #define TEL_OFF_MAG_GAIN 15 // gain-adjusted readings
-    #define TEL_OFF_MAGNETORQUER 27
-    #define TEL_OFF_PHOTODIODE 39
-    #define TEL_OFF_GYRO_RAW 75
-    #define TEL_OFF_GYRO_RATE 87
-    #define TEL_OFF_GYRO_HEALTH 99
-    #define TEL_OFF_CAMERA 100 // health, last capture succeeded, resolution
-    #define TEL_OFF_DISPLAY_HEALTH 103
-    #define TEL_OFF_UHF_HEALTH 104
-    #define TEL_OFF_SBAND 105 // health, last transmission timestamp
-    #define TEL_OFF_EPS 110   // charge, voltage, current, temperature; 4 floats each
-    #define TEL_OFF_STATE_HISTORY 174
-    #define TEL_OFF_TRANSITION_TIMES 182
-    #define TEL_OFF_STATE_INPUTS 214
-    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 217: position, attitude, gyro bias, covariance diag, opmode, ...
-    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 285: sensor and orbit checks, 29 bytes
-    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 330
-    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 394: status, reflash count, reflash timestamps
+    #define TEL_OFF_MAG_REGISTERS 18 // revid and bist
+    #define TEL_OFF_MAG_RAW 20  // after revid and bist
+    #define TEL_OFF_MAG_GAIN 32 // gain-adjusted readings
+    #define TEL_OFF_MAGNETORQUER 44
+    #define TEL_OFF_PHOTODIODE 56
+    #define TEL_OFF_GYRO_RAW 92
+    #define TEL_OFF_GYRO_RATE 104
+    #define TEL_OFF_GYRO_HEALTH 116
+    #define TEL_OFF_CAMERA 117 // health, last capture succeeded, resolution
+    #define TEL_OFF_DISPLAY_HEALTH 120
+    #define TEL_OFF_UHF_HEALTH 121
+    #define TEL_OFF_SBAND 122 // health, last transmission timestamp
+    #define TEL_OFF_EPS 127   // charge, voltage, current, temperature; 4 floats each
+    #define TEL_OFF_STATE_HISTORY 191
+    #define TEL_OFF_TRANSITION_TIMES 199
+    #define TEL_OFF_STATE_INPUTS 231
+    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 234: position, attitude, gyro bias, covariance diag, opmode, ...
+    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 302: sensor and orbit checks, 29 bytes
+    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 347
+    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 411: status, reflash count, reflash timestamps
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {
@@ -1042,7 +1059,14 @@ void test_telemetry_setters(void) {
     bool ok;
 
     test_log("telemetry setter tests:\n");
-    telemetry_update_last_bootloader(1);
+    telemetry_collect(&downlink);
+    const tel_boot_data_t original_boot = downlink.boot;
+    telemetry_update_boot_data(&(tel_boot_data_t){
+        .stage2_slot = 1,
+        .repair = BOOT_REPAIR_DONE,
+        .blocks_flagged = 0x4000000000000003ULL,
+        .blocks_unfixed = 0x4000000000000001ULL,
+    });
 
     // A good gyro read, then a failed one, which must mark it broken but keep the last good rates
     SCH1_result_t gyro = {.Rate1 = {1.0f, -2.5f, 0.15625f}};
@@ -1119,7 +1143,10 @@ void test_telemetry_setters(void) {
 
     tel_collect_and_serialize(&downlink, buf);
 
-    PVDX_ASSERT_MSG(buf[TEL_OFF_LAST_BOOTLOADER] == 1, "last bootloader\n");
+    PVDX_ASSERT_MSG(buf[0] == 1 && buf[1] == BOOT_REPAIR_DONE && tel_be32_is(&buf[2], 0x40000000u) &&
+                        tel_be32_is(&buf[6], 3) && tel_be32_is(&buf[10], 0x40000000u) && tel_be32_is(&buf[14], 1),
+                    "boot slot, repair status and masks\n");
+    telemetry_update_boot_data(&original_boot); // Keep the real boot record for later beacons.
     PVDX_ASSERT_MSG(buf[TEL_OFF_GYRO_HEALTH] == TEL_DEVICE_STATUS_BROKEN, "gyro broken after a failed read\n");
     PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_OFF_GYRO_RATE], 1.0f) && tel_be_float_is(&buf[TEL_OFF_GYRO_RATE + 4], -2.5f) &&
                         tel_be_float_is(&buf[TEL_OFF_GYRO_RATE + 8], 0.15625f),
@@ -1189,9 +1216,9 @@ void test_telemetry_setters(void) {
                     "state inputs packed as bits\n");
 
     test_log("telemetry call site tests:\n");
-    // An uplink with no commands ("PVDXGS", message size 0, 0 commands, timestamp 0x0A0B0C0D) records its timestamp;
+    // An uplink with no commands (GROUND_CALLSIGN, message size 0, 0 commands, timestamp 0x0A0B0C0D) records its timestamp;
     // one from another callsign doesn't. No commands, so nothing is enqueued before the scheduler starts
-    static uint8_t uplink[] = {'P', 'V', 'D', 'X', 'G', 'S', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x0C, 0x0D};
+    static uint8_t uplink[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x0C, 0x0D};
     uplink_commands_dispatch(uplink, sizeof(uplink));
     uplink[0] = 'X';
     uplink[15] = 0xFF;
@@ -1201,7 +1228,7 @@ void test_telemetry_setters(void) {
                     "uplink timestamp recorded, rejected uplink not\n");
 
     // Re-running a device check publishes its result. Each starts from a value the check can never publish, so a check
-    // that didn't publish fails. UHF isn't re-checked: that would reset the radio after the burn sequence set it up
+    // that didn't publish fails. UHF isn't re-checked: that would reset the radio
     telemetry_update_mram_status(0xFF);
     telemetry_update_display_data(TEL_DEVICE_STATUS_DISABLED);
     uncheck_device(MRAM_ID);
@@ -1218,8 +1245,9 @@ void test_telemetry_setters(void) {
     PVDX_ASSERT_MSG(buf[TEL_OFF_DISPLAY_HEALTH] == (display_okay ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN),
                     "display check publishes health\n");
     // A magnetometer that answered ran the self test, whose result has STE and the BW/BP settings in its low bits
-    PVDX_ASSERT_MSG(buf[TEL_OFF_LAST_BOOTLOADER + 1] == (magnetometer_okay ? RM3100_REVID_VALUE : 0) &&
-                        (magnetometer_okay ? (buf[TEL_OFF_LAST_BOOTLOADER + 2] & 0x8F) == 0x8F : buf[TEL_OFF_LAST_BOOTLOADER + 2] == 0),
+    PVDX_ASSERT_MSG(buf[TEL_OFF_MAG_REGISTERS] == (magnetometer_okay ? RM3100_REVID_VALUE : 0) &&
+                        (magnetometer_okay ? (buf[TEL_OFF_MAG_REGISTERS + 1] & 0x8F) == 0x8F
+                                           : buf[TEL_OFF_MAG_REGISTERS + 1] == 0),
                     "magnetometer check publishes REVID and BIST\n");
 }
 
@@ -1227,13 +1255,13 @@ void test_uplink_parse(void) {
     test_log("----- testing uplink parse -----\n");
 
     // Uplinks below were generated with Python's struct module, independently of uplink_parse.c.
-    // Each is an uplink file as CFDP hands it over (no SPP headers), with a preamble with callsign "PVDXGS" and
+    // Each is an uplink file as CFDP hands it over (no SPP headers), with a preamble with callsign GROUND_CALLSIGN and
     // timestamp 0x01020304
 
     // Seven commands: take IV curve with sampling resolution 64, kepler coefficients {97.5, 120.25, 2^-10, -45.5, 270,
     // 15.0625}, ADCS parameters (epoch JD 2461357.25, {3.75, -0.5, 0.15625, 1, -2.5, 15.0625}, B* 2^-13), enable device 8
     // (display), reboot 1, send photo -2, transmit on/off 0
-    uint8_t multi[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x73, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00,
+    uint8_t multi[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x73, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00,
                        0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x18, 0x42, 0xC3, 0x00, 0x00, 0x42, 0xF0,
                        0x80, 0x00, 0x3A, 0x80, 0x00, 0x00, 0xC2, 0x36, 0x00, 0x00, 0x43, 0x87, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x00,
                        0x0B, 0x00, 0x00, 0x00, 0x24, 0x41, 0x42, 0xC7, 0x56, 0xA0, 0x00, 0x00, 0x00, 0x40, 0x70, 0x00, 0x00, 0xBF, 0x00,
@@ -1246,7 +1274,7 @@ void test_uplink_parse(void) {
     test_log("uplink parse test:\n");
     err = uplink_packet_parse(&packet, multi, sizeof(multi));
     PVDX_ASSERT_MSG(!err, "multi parse\n");
-    PVDX_ASSERT_MSG(memcmp(packet.callsign, UPLINK_CALLSIGN, UPLINK_CALLSIGN_LENGTH) == 0, "multi callsign\n");
+    PVDX_ASSERT_MSG(memcmp(packet.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) == 0, "multi callsign\n");
     PVDX_ASSERT_MSG(packet.message_size == sizeof(multi) - UPLINK_PREAMBLE_SIZE, "multi message_size excludes preamble\n");
     PVDX_ASSERT_MSG(packet.n_cmds == 7, "multi n_cmds\n");
     PVDX_ASSERT_MSG(packet.timestamp == 0x01020304, "multi timestamp\n");
@@ -1284,18 +1312,18 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(!uplink_packet_parse(&packet, padded, sizeof(padded)), "trailing bytes accepted\n");
 
     // No commands at all
-    uint8_t empty[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04};
+    uint8_t empty[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04};
     err = uplink_packet_parse(&packet, empty, sizeof(empty));
     PVDX_ASSERT_MSG(!err && packet.n_cmds == 0, "no commands\n");
 
     // One set unix time command, 1795000000
-    uint8_t unix_time[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x01,
+    uint8_t unix_time[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x01, 0x01,
                            0x02, 0x03, 0x04, 0x00, 0x09, 0x00, 0x00, 0x00, 0x04, 0x6A, 0xFD, 0x86, 0xC0};
     err = uplink_packet_parse(&packet, unix_time, sizeof(unix_time));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_UNIX_TIME && packet.cmds[0].args.unix_time == 1795000000u, "unix time\n");
 
     // One set ADCS opmode command, detumble only (1)
-    uint8_t opmode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+    uint8_t opmode[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                         0x01, 0x02, 0x03, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01};
     err = uplink_packet_parse(&packet, opmode, sizeof(opmode));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_ADCS_OP_MODE && packet.cmds[0].args.adcs_op_mode == TEL_ADCS_OPMODE_DETUMBLE_ONLY,
@@ -1304,7 +1332,7 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, opmode, sizeof(opmode)), "unknown adcs opmode rejected\n");
 
     // One set power mode command, FORCE_HIGH (2)
-    uint8_t pwr_mode[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+    uint8_t pwr_mode[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                           0x01, 0x02, 0x03, 0x04, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02};
     err = uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SET_PWR_MODE && packet.cmds[0].args.power_mode == FORCE_HIGH, "power mode\n");
@@ -1312,14 +1340,14 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, pwr_mode, sizeof(pwr_mode)), "unknown power mode rejected\n");
 
     // One send IV curve command, whose one byte of data has no meaning
-    uint8_t send_iv[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01,
+    uint8_t send_iv[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01,
                          0x01, 0x02, 0x03, 0x04, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00};
     err = uplink_packet_parse(&packet, send_iv, sizeof(send_iv));
     PVDX_ASSERT_MSG(!err && packet.cmds[0].type == SEND_IV_CURVE && packet.cmds[0].data_size == 1, "send IV curve\n");
 
     // One update display command with an 8192-byte bitmap. Only the headers were generated; the bitmap is filled in here
     test_log("uplink display test:\n");
-    uint8_t display_header[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x20, 0x06, 0x00,
+    uint8_t display_header[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x20, 0x06, 0x00,
                                 0x01, 0x01, 0x02, 0x03, 0x04, 0x00, 0x01, 0x00, 0x00, 0x20, 0x00};
     static uint8_t display[sizeof(display_header) + UPLINK_DISPLAY_BITMAP_SIZE];
     memcpy(display, display_header, sizeof(display_header));
@@ -1364,21 +1392,21 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad, sizeof(bad)), "unknown command rejected\n");
 
     // Preamble cut off after the message size
-    uint8_t short_preamble[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x00};
+    uint8_t short_preamble[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x00};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, short_preamble, sizeof(short_preamble)), "short preamble rejected\n");
 
     // Take IV curve command with 2 bytes of data instead of 4
-    uint8_t bad_size[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+    uint8_t bad_size[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
                           0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x40};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_size, sizeof(bad_size)), "wrong command data size rejected\n");
 
     // Enable device 12, which is NUM_DEVICES
-    uint8_t bad_device[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
+    uint8_t bad_device[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
                             0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x0C, 0x01};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device, sizeof(bad_device)), "unknown device rejected\n");
 
     // Device 8 (display) set to state 2, which is neither enabled nor disabled
-    uint8_t bad_device_state[] = {0x50, 0x56, 0x44, 0x58, 0x47, 0x53, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
+    uint8_t bad_device_state[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
                                   0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x02};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device_state, sizeof(bad_device_state)), "unknown device state rejected\n");
 }

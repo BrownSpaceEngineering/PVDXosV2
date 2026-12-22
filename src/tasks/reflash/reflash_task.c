@@ -60,6 +60,20 @@ status_t reflash_bootloaders(void) {
             result = ERROR_READ_FAILED;
             continue;
         }
+        // A corrected single-bit ECC error still reads back matching MRAM, but a second flip in the same quad-word would
+        // make it uncorrectable, so a stage-2 copy with any ECC error is rewritten (as stage 2 does for OS blocks).
+        // Rewriting stage 1 risks bricking the board if reset mid-write, so stage 1 is rewritten only when flash really
+        // differs, and a corrected error there is left in place.
+        const bool is_stage1 = (address == FLASH_STAGE1_ADDR); // slot 0
+        if ((is_stage1 || no_ecc_error) && flash_bootloader_block_matches(address, slot_buffer)) {
+            if (no_ecc_error) {
+                info("reflash: slot %u already matches its golden copy; flash unchanged\n", (unsigned int)index);
+            } else {
+                warning("reflash: stage 1 has a corrected ECC error but matches its golden copy; left in place, since rewriting "
+                        "it risks bricking the board\n");
+            }
+            continue;
+        }
 
         // NVM commands/cache settings are shared, so nothing else may run while the slot is rewritten. The critical section
         // masks interrupts up to configMAX_SYSCALL_INTERRUPT_PRIORITY as well as task switches; the driver only touches
@@ -68,7 +82,8 @@ status_t reflash_bootloaders(void) {
         bool programmed = flash_program_bootloader_block(address, slot_buffer);
         taskEXIT_CRITICAL();
         if (!programmed || !flash_read_bootloader_block(address, slot_buffer) || !slot_crc_valid(slot_buffer, sizeof(slot_buffer))) {
-            warning("reflash: slot %u repair failed\n", (unsigned int)index);
+            warning("reflash: slot %u repair failed%s\n", (unsigned int)index,
+                    flash_nvm_timed_out() ? " (NVM controller stopped responding; no flash writes until the next reset)" : "");
             result = ERROR_WRITE_FAILED;
         } else {
             info("reflash: slot %u repaired and verified\n", (unsigned int)index);

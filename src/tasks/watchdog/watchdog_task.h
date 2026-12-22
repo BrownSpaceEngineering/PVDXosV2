@@ -34,6 +34,7 @@ QueueHandle_t init_watchdog();
 void main_watchdog(void *pvParameters);
 void pet_watchdog(void);
 void kick_watchdog(void);
+bool ensure_watchdog_enabled(void);
 command_t get_watchdog_checkin_command(pvdx_task_t *const task);
 void register_task_with_watchdog(pvdx_task_t *const p_task);
 void unregister_task_with_watchdog(pvdx_task_t *const task);
