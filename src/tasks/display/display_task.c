@@ -338,6 +338,10 @@ void exec_command_display(command_t *const p_cmd) {
             fatal("display: Invalid operation! target: %d operation: %d\n", p_cmd->target, p_cmd->operation);
             break;
     }
+    // The display's health in telemetry is this result, so a failure is logged with it
+    if (p_cmd->result != SUCCESS) {
+        warning("display: operation %d failed (status %d)\n", p_cmd->operation, p_cmd->result);
+    }
     telemetry_update_display_result(p_cmd->result);
 }
 

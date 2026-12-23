@@ -394,6 +394,12 @@ void telemetry_update_display_result(status_t result);
 void telemetry_update_uhf_data(tel_device_status_t uhf_status);
 
 /**
+ * \brief A device with a health field (gyro, camera, display, UHF, S-band) disabled or enabled again (device_checks.c):
+ * its health reads DISABLED while disabled, and OK again when re-enabled until its own task reports otherwise
+ */
+void telemetry_update_device_disabled(device_id_t device_id, bool disabled);
+
+/**
  * Updates the sband data inside the telemetry cache
  *
  * \param sband_status - status of the sband

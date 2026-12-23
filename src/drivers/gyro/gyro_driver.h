@@ -141,6 +141,11 @@
 #define SCH16T_DATA_FIELD_MASK 0x00000FFFFF00ULL  // 20-bit payload
 #define SCH16T_CRC_FIELD_MASK 0x0000000000FFULL   // CRC8 over the other 40 bits
 #define SCH16T_ERROR_FIELD_MASK 0x001E00000000ULL // Set by the sensor when a frame is not trustworthy
+#define SCH16T_ERROR_FIELD_SHIFT 33               // The field's lowest bit (Murata's SCH1600 example: SA ends at bit 37)
+// The error field's bits once shifted down (datasheet Figure 14, MISO frame bits 36-33: IDS, CE, S1, S0)
+#define SCH16T_ERROR_IDS 0x8u    // Internal Data Status: a common-cause error (repeats S1:S0's error)
+#define SCH16T_ERROR_CE 0x4u     // Command Error: the request was semantically invalid (bad address, write to read-only)
+#define SCH16T_ERROR_STATUS 0x3u // S1:S0, the sensor status: 00 normal, 01 error, 10 saturation, 11 initializing (Table 22)
 
 // Amount each address field must be shifted down by to be compared against the other
 #define SCH16T_TA_FIELD_SHIFT 38
@@ -243,7 +248,10 @@ typedef struct {
     int32_t Acc2_raw[3];
     int32_t Acc3_raw[3];
     int32_t Temp_raw;
-    bool frame_error;
+    bool frame_error;    // a response failed its CRC, or the sensor set its error field: don't trust the reading
+    uint8_t error_frame; // the first such response (index into the measurement requests), if frame_error
+    bool crc_error;      // that response failed its CRC (corrupted on the wire), rather than carrying sensor status
+    uint8_t error_field; // that response's error field (SCH16T_ERROR_FIELD_MASK bits, shifted down): SCH16T_ERROR_*
 } SCH1_raw_data_t;
 
 // SCH1 scaled measurement results: rate in dps, acceleration in m/s^2, temperature in degrees

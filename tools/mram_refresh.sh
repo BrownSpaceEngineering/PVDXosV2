@@ -28,7 +28,8 @@ if [ -f /tmp/pvdxos-jlink.pid ] && kill -0 "$(cat /tmp/pvdxos-jlink.pid)" 2>/dev
   echo "note: the J-Link GDB server (tools/jlink.sh) is running; if this fails to connect, stop it first" >&2
 fi
 
-# Runs J-Link Commander with the given commands after connecting; prints its output.
+# Runs J-Link Commander with the given commands after connecting; prints its output. Commander halts the core when it
+# connects and leaves it halted at exit, so every command list ends with go: the watchdog resets a halted core in ~16 s
 jlink() {
   local script
   script=$(mktemp)
@@ -44,8 +45,9 @@ jlink() {
   return $rc
 }
 
-# mem32 prints "AAAAAAAA = W0 W1 W2 W3" (up to four words per line); load every word into MEM[address].
-declare -A MEM
+# mem32 prints "AAAAAAAA = W0 W1 W2 W3" (up to four words per line); load every word into MEM[address]. An indexed
+# array, which bash keeps sparse, rather than declare -A: macOS's bash 3.2 has no associative arrays
+MEM=()
 parse_mem() {
   local addr rest word a
   MEM=()
@@ -70,13 +72,13 @@ request)
   echo "MRAM refresh requested and board reset. Follow it with: $0 status (refresh blocks copied counts up)"
   ;;
 cancel)
-  out=$(jlink "w4 $REQ_ADDR 0" "mem32 $REQ_ADDR 1") || { printf '%s\n' "$out" >&2; exit 1; }
+  out=$(jlink "w4 $REQ_ADDR 0" "mem32 $REQ_ADDR 1" go) || { printf '%s\n' "$out" >&2; exit 1; }
   parse_mem "$out"; value=$(word_at "$REQ_ADDR")
   [ "$value" = "00000000" ] || { echo "request word reads '${value:-nothing}', not 0" >&2; exit 1; }
   echo "MRAM refresh request cleared"
   ;;
 status)
-  out=$(jlink "mem32 $REC_ADDR 16") || { printf '%s\n' "$out" >&2; exit 1; }
+  out=$(jlink "mem32 $REC_ADDR 16" go) || { printf '%s\n' "$out" >&2; exit 1; }
   parse_mem "$out"
   w() { word_at $(( REC_ADDR + $1 )); }
   req=$(word_at "$REQ_ADDR")

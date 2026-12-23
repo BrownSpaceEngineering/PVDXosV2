@@ -534,12 +534,14 @@ void test_cfdp(void) {
     test_log("eof file size: b1: %x b2: %x b3: %x b4: %x (Big Endian)\n", eof_raw[5], eof_raw[6], eof_raw[7], eof_raw[8]);
     PVDX_ASSERT(eof_raw[5] == 0x00 && eof_raw[6] == 0x00 && eof_raw[7] == 0x00 && eof_raw[8] == 0x01 && "file_size");
 
-    // Send FIN Test (delivery complete, no error)
+    // Send FIN Test (delivery complete, no error): a receiver that has the whole file and nothing to NAK
     txn = (cfdp_transaction_t){0};
 
     txn.reliable_mode = true;
+    txn.direction = CFDP_RECV;
     txn.condition_code = CFDP_COND_NOERROR;
-    txn.delivery_complete = true;
+    txn.file_size = 1;
+    txn.file_offset = 1;
 
     ret = cfdp_send_fin(&txn);
 
@@ -558,9 +560,9 @@ void test_cfdp(void) {
     test_log("fin filestore response TLV: type: %x length: %x\n", fin_raw[1], fin_raw[2]);
     PVDX_ASSERT(fin_raw[1] == CFDP_TLV_FILESTORE_RESPONSE && fin_raw[2] == 0x00 && "empty filestore response TLV");
 
-    // Send FIN with error / incomplete delivery
+    // Send FIN with error / incomplete delivery: the receiver is missing the end of the file
     txn.condition_code = 5; // File checksum failure
-    txn.delivery_complete = false;
+    txn.file_offset = 0;
 
     ret = cfdp_send_fin(&txn);
 
@@ -1647,6 +1649,10 @@ static const transition_case_t transition_cases[] = {
     {"perovskite: sband pass ends the sweep",
      STATE_PEROVSKITE_CAPTURE,
      {TC_BATTERY_OK, .in_sunlight = true, .sband_pass_pending = true},
+     STATE_IDLE},
+    {"perovskite: low battery ends the sweep",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_LOW, .in_sunlight = true},
      STATE_IDLE},
     {"perovskite: sweeping before the timeout",
      STATE_PEROVSKITE_CAPTURE,

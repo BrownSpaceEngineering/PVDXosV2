@@ -51,6 +51,7 @@ typedef struct device_check_state {
     bool checking;              // the check function is running, so its own driver calls get through the gate
     bool ever_checked;          // a result exists, so a later change of it gets logged
     TickType_t last_check_tick; // when the check function last ran
+    bool ground_disabled;       // turned off by the ground (ENABLE_DISABLE_DEVICE): stays off, unchecked, until turned on
 } device_check_state_t;
 
 static device_check_state_t device_states[NUM_DEVICES] = {0}; // inits every field to false/0 for each entry
@@ -121,8 +122,10 @@ bool check_device(device_id_t device_id) {
         // Only log a change, so a device that stays dead doesn't log on every re-check
         if (!valid && (was_valid || !state->ever_checked)) {
             warning("%s disabled: its driver calls are now no-ops\n", device_name_of(device_id));
+            telemetry_update_device_disabled(device_id, true);
         } else if (valid && state->ever_checked && !was_valid) {
             info("%s re-enabled\n", device_name_of(device_id));
+            telemetry_update_device_disabled(device_id, device_disabled(device_id));
         }
         state->ever_checked = true;
     }
@@ -134,11 +137,27 @@ bool device_disabled(device_id_t device_id) {
         return false;
     }
     const device_check_state_t *const state = &device_states[device_id];
-    return state->checked && !state->valid && !state->checking;
+    return state->ground_disabled || (state->checked && !state->valid && !state->checking);
+}
+
+void device_set_ground_enabled(device_id_t device_id, bool enabled) {
+    if (device_id >= NUM_DEVICES) {
+        warning("device_checks: ground %s of unknown device %u ignored\n", enabled ? "enable" : "disable", (unsigned)device_id);
+        return;
+    }
+    device_check_state_t *const state = &device_states[device_id];
+    if (state->ground_disabled == !enabled) {
+        return;
+    }
+    state->ground_disabled = !enabled;
+    info("%s %s by the ground\n", device_name_of(device_id), enabled ? "enabled" : "disabled");
+    // Back on, it goes by its last check again (a device that failed it stays off until device_recheck_if_due())
+    telemetry_update_device_disabled(device_id, device_disabled(device_id));
 }
 
 void device_recheck_if_due(device_id_t device_id) {
-    if (!device_disabled(device_id)) {
+    // Not one the ground turned off: that stays off until the ground turns it on
+    if (!device_disabled(device_id) || device_states[device_id].ground_disabled) {
         return;
     }
     if (xTaskGetTickCount() - device_states[device_id].last_check_tick < pdMS_TO_TICKS(DEVICE_RECHECK_INTERVAL_MS)) {
@@ -339,7 +358,8 @@ bool check_fuel_gauges(void) {
     if (init_fuel_gauges() == SUCCESS) {
         return true;
     }
-    for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
+    // A mux that didn't answer leaves every gauge out of reach: trying each again would only hold the bus longer
+    for (uint8_t ch = 0; ch < FG_NUM_PACKS && fg_mux_reachable(); ch++) {
         uint16_t devname = 0;
         if (fg_read_raw(ch, MAX17205_REG_DEVNAME, &devname) == SUCCESS) {
             return true;

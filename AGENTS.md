@@ -116,7 +116,11 @@ sequence (`src/burn/burn.c`: first attempt after 30 min with every pack that
 reads above 20%, or after 4 h; then hourly until 4 attempts of 15 s; ADCS
 starts after the last; one more 15 s burn at 30 h, from the task manager)
 runs only when `BURN_SEQUENCE` is defined in `src/globals.h`;
-otherwise boots skip it and write only `boot_count`. `main.c` only calls
+otherwise boots skip it and write only `boot_count`. `REFLASH_INTERVAL_S=<s>` (`dev` only) makes the reflash task's check
+run every that many seconds instead of hourly, for bench tests of its repair. `COSMIC_MONKEY_HZ=<n>` (`dev` only) turns on the
+Cosmic Monkey task, which flips that many random RAM bits a second (off in every other build). `BURN_BENCH=1` (`dev` only) builds
+flatsat-hil's burn test firmware: armed, an hour of the policy lasting 60 s (`BURN_HOUR_S=3600` for real time), and the burn pin actually driven
+(the flight build still has that write commented out, marked BEFORE-FLIGHT). `main.c` only calls
 `burn.c`'s functions. The pre-flight procedure that uses the
 wipe build is in README.md ("Before flight: clearing the burn record").
 

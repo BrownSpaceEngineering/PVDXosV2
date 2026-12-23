@@ -27,20 +27,32 @@
 #define SECONDS_PER_HOUR (60u * SECONDS_PER_MINUTE)
 #define MS_PER_SECOND 1000u
 
+// One hour of the policy below. A BURN_BENCH build (make dev BURN_BENCH=1, for flatsat-hil's test_burn.py) runs the
+// whole policy with an hour of BURN_BENCH_HOUR_S seconds (60 unless the Makefile's BURN_HOUR_S sets it), so the four
+// attempts take minutes and the 30 h burn half an hour; the attempts themselves stay BURN_ON_S long.
+#ifdef BURN_BENCH
+    #ifndef BURN_BENCH_HOUR_S
+        #define BURN_BENCH_HOUR_S 60u
+    #endif
+    #define BURN_HOUR_S BURN_BENCH_HOUR_S
+#else
+    #define BURN_HOUR_S SECONDS_PER_HOUR
+#endif
+
 // The deployment policy. Times are on the mission clock, from the first boot (leaving the ISS).
-#define BURN_MIN_WAIT_S (30u * SECONDS_PER_MINUTE) // first attempt no earlier than this, and only with the packs charged...
-#define BURN_MIN_SOC_PCT 20.0f                     // ...above this (the lowest pack that reads)...
-#define BURN_MAX_WAIT_S (4u * SECONDS_PER_HOUR)    // ...or at this time, whatever the charge
-#define BURN_ATTEMPTS 4u                           // after the last, assume the antenna deployed and start ADCS
-#define BURN_ATTEMPT_PERIOD_S SECONDS_PER_HOUR     // from the start of one attempt to the start of the next
-#define BURN_ON_S 15u                              // each attempt, and the 30 h burn
-#define BURN_FINAL_S (30u * SECONDS_PER_HOUR)      // the one extra burn, once all attempts are done
+#define BURN_MIN_WAIT_S (BURN_HOUR_S / 2u)    // first attempt no earlier than this (30 min), and only with the packs charged...
+#define BURN_MIN_SOC_PCT 20.0f                // ...above this (the lowest pack that reads)...
+#define BURN_MAX_WAIT_S (4u * BURN_HOUR_S)    // ...or at this time, whatever the charge
+#define BURN_ATTEMPTS 4u                      // after the last, assume the antenna deployed and start ADCS
+#define BURN_ATTEMPT_PERIOD_S BURN_HOUR_S     // from the start of one attempt to the start of the next
+#define BURN_ON_S 15u                         // each attempt, and the 30 h burn
+#define BURN_FINAL_S (30u * BURN_HOUR_S)      // the one extra burn, once all attempts are done
 
 // A boot that ended while the burn wire was on may have browned out under its draw, so the next boot waits for the
 // packs to get back above BURN_MIN_SOC_PCT before the next attempt, for at most this long. Four hours spans at least
 // two sunlit passes (about 95 min orbits) wherever in the orbit the reboot lands.
 // TODO(blocked on power team): the longest the packs could take to recharge after a brown-out
-#define BURN_RETRY_MAX_CHARGE_WAIT_S (4u * SECONDS_PER_HOUR)
+#define BURN_RETRY_MAX_CHARGE_WAIT_S (4u * BURN_HOUR_S)
 
 // How often the mission clock is saved to MRAM, so a reboot resumes it instead of restarting it
 #define BURN_RECORD_SAVE_PERIOD_S 60u
@@ -104,6 +116,9 @@ static void save_record(void) {
     // stuff commented out for utmost safety
     // BEFORE-FLIGHT: uncomment and test
     // gpio_set_pin_level(BURN, on);
+#ifdef BURN_BENCH
+    // gpio_set_pin_level(BURN, on); // The bench test records the pin with the tester
+#endif
     info_impl("[+] Burn pin (PB29) %s at %lu s\n", on ? "on" : "off", (unsigned long)record.mission_s);
 }
 
@@ -241,6 +256,9 @@ void burn_init(void) {
 void burn_deploy(void) {
 // BEFORE-FLIGHT: define macro
 #ifdef BURN_SEQUENCE
+#ifdef BURN_BENCH
+    info_impl("[+] BURN_BENCH: an hour of the burn policy is %lu s, and the burn pin is driven\n", (unsigned long)BURN_HOUR_S);
+#endif
     if (record.attempts >= BURN_ATTEMPTS) {
         // A boot that ended during the last attempt still counts it: the policy assumes success after the last
         record.firing = 0;
@@ -254,6 +272,8 @@ void burn_deploy(void) {
     if (record.firing) {
         warning_impl("[!] The last boot ended during burn attempt %lu; letting the packs recharge first\n", (unsigned long)record.attempts);
         wait_for_recharge();
+        record.firing = 0; // Recharged (or waited the most it may): a reboot from here on is no longer during a burn
+        save_record();
     }
     if (record.attempts == 0) {
         wait_for_first_attempt();

@@ -28,7 +28,23 @@
 
 #define PEROVSKITE_SETTLE_MS 5U                                             // Opamp settling time after a DAC step
 #define PEROVSKITE_CONVERSION_TIMEOUT_MS (4U * INA226_CONVERSION_PERIOD_MS) // Two conversions plus margin
-#define PEROVSKITE_CHECKIN_STEPS 16U                                        // Steps between watchdog check-ins (about 1.5 s)
+// Tries at a step, and at selecting a pixel, before it counts as failed: an I2C transfer on the board can fail now and
+// then (on the flat sat, failed steps and fuel gauge bus errors within 2 s of a UHF beacon burst starting, soak
+// 20261221T200604Z; a pixel select that failed once lost all 64 of its steps, soak 20261221T201857Z)
+#define PEROVSKITE_I2C_ATTEMPTS 2U
+// A pixel whose steps keep failing (after their retries) gives up on the rest of its steps, recorded as
+// PEROVSKITE_SAMPLE_INVALID: with the measurement chain dead (an INA226 that never converts, say) each step waits out
+// its conversion timeouts, and 16 x 64 of them would run past PEROVSKITE_CAPTURE_TIMEOUT_MS, so the sweep would never
+// finish (2026-12-22 bench, INA226 no_cvrf). Isolated failures, such as one during a UHF transmission, don't add up
+#define PEROVSKITE_MAX_FAILURES_IN_A_ROW 4U
+// Wait before trying the hardware setup again: longer than one UHF frame on the air (about 175 ms), so a setup that
+// failed during a burst isn't tried again inside it (soak 20261221T210912Z: the setup and the device check both
+// failed in one beacon burst, and the perovskite board was disabled for five minutes)
+#define PEROVSKITE_INIT_RETRY_MS 250U
+// Longest a sweep goes between watchdog check-ins, a tenth of the task's 10 s watchdog limit. By time, not steps: a
+// failing step waits out its conversion timeout (soak 20261221T214446Z: with the INA226's conversion-ready flag stuck,
+// 16 steps took 10.4 s, and the watchdog reset the board)
+#define PEROVSKITE_CHECKIN_MS 1000U
 
 _Static_assert(MRAM_RECORD_OVERHEAD + sizeof(perovskite_sweep_t) <= PEROVSKITE_SLOT_SIZE, "a sweep must fit its slot");
 _Static_assert(PEROVSKITE_SLOT_SIZE *PEROVSKITE_SLOT_COUNT <= MRAM_PEROVSKITE_SIZE, "sweeps must fit their MRAM region");
@@ -114,7 +130,10 @@ void perovskite_park_if_stopped(void) {
     }
 }
 
+static TickType_t last_checkin_tick;
+
 void perovskite_checkin(void) {
+    last_checkin_tick = xTaskGetTickCount();
     command_t cmd_checkin = get_watchdog_checkin_command(p_perovskite_task);
     if (should_checkin(p_perovskite_task) && enqueue_command(&cmd_checkin) != SUCCESS) {
         warning("perovskite: Failed to enqueue watchdog checkin command\n");
@@ -288,9 +307,13 @@ static status_t perovskite_measure_step(uint8_t pixel, uint32_t step, int16_t *p
  */
 static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
     uint8_t selected = PMB_PIXEL_NONE;
-    status_t status = adg734_select_pixel(pixel);
-    if (status == SUCCESS) {
-        status = adg734_read_selected(&selected);
+    status_t status = ERROR_NOT_READY;
+    for (uint32_t attempt = 0; attempt < PEROVSKITE_I2C_ATTEMPTS && (status != SUCCESS || selected != pixel); attempt++) {
+        selected = PMB_PIXEL_NONE;
+        status = adg734_select_pixel(pixel);
+        if (status == SUCCESS) {
+            status = adg734_read_selected(&selected);
+        }
     }
     const bool pixel_routed = status == SUCCESS && selected == pixel;
     if (!pixel_routed) {
@@ -300,6 +323,8 @@ static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
     }
 
     status_t result = SUCCESS;
+    uint32_t pixel_failed_steps = 0; // Only the first failed step of a pixel is logged, then a count once it's done
+    uint32_t failed_in_a_row = 0;
     for (uint32_t step = sweep.step_count; step < PEROVSKITE_STEP_COUNT; step++) {
         p_samples[step] = PEROVSKITE_SAMPLE_INVALID; // Not measured at this resolution
     }
@@ -308,19 +333,42 @@ static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
             result = ERROR_TASK_DISABLED;
             break;
         }
-        if (step % PEROVSKITE_CHECKIN_STEPS == 0) {
+        if (xTaskGetTickCount() - last_checkin_tick >= pdMS_TO_TICKS(PEROVSKITE_CHECKIN_MS)) {
             perovskite_checkin();
         }
 
-        status = pixel_routed ? perovskite_measure_step(pixel, step, &p_samples[step]) : ERROR_NOT_READY;
+        status = ERROR_NOT_READY;
+        for (uint32_t attempt = 0; pixel_routed && status != SUCCESS && attempt < PEROVSKITE_I2C_ATTEMPTS; attempt++) {
+            status = perovskite_measure_step(pixel, step, &p_samples[step]);
+        }
         if (status != SUCCESS) {
             p_samples[step] = PEROVSKITE_SAMPLE_INVALID;
             sweep.failed_steps++;
             if (pixel_routed) {
-                warning("perovskite: px %u step %lu failed (status=%d)\n", pixel, (unsigned long)step, status);
+                if (pixel_failed_steps == 0) {
+                    warning("perovskite: px %u step %lu failed (status=%d)\n", pixel, (unsigned long)step, status);
+                }
+                pixel_failed_steps++;
                 hardware_ready = false;
+                if (++failed_in_a_row >= PEROVSKITE_MAX_FAILURES_IN_A_ROW && step + 1 < sweep.step_count) {
+                    const uint32_t skipped = sweep.step_count - (step + 1);
+                    for (uint32_t rest = step + 1; rest < sweep.step_count; rest++) {
+                        p_samples[rest] = PEROVSKITE_SAMPLE_INVALID;
+                    }
+                    sweep.failed_steps += skipped;
+                    pixel_failed_steps += skipped;
+                    warning("perovskite: px %u: %lu steps failed in a row, skipping the rest\n", pixel,
+                            (unsigned long)failed_in_a_row);
+                    break;
+                }
             }
+        } else {
+            failed_in_a_row = 0;
         }
+    }
+    if (pixel_failed_steps > 1) {
+        warning("perovskite: px %u had %lu of %lu steps fail\n", pixel, (unsigned long)pixel_failed_steps,
+                (unsigned long)sweep.step_count);
     }
 
     perovskite_idle_circuit();
@@ -481,6 +529,10 @@ static status_t perovskite_capture(void) {
     }
     if (!hardware_ready) {
         status_t status = perovskite_init_hardware();
+        for (uint32_t attempt = 1; status != SUCCESS && attempt < PEROVSKITE_I2C_ATTEMPTS; attempt++) {
+            os_delay_ms(PEROVSKITE_INIT_RETRY_MS);
+            status = perovskite_init_hardware();
+        }
         if (status != SUCCESS) {
             warning("perovskite: Hardware initialization failed (status=%d)\n", status);
             device_report_failure(PEROVSKITE_ID);

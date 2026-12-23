@@ -148,6 +148,9 @@ void fg_scan_alerts(void);
 // Useful for probing arbitrary registers (DevName, per-cell voltages) and bring-up debug.
 status_t fg_read_raw(uint8_t channel, uint16_t reg, uint16_t *out);
 
+// Whether the mux answered its last channel select. When it didn't, no gauge can be reached until it does.
+bool fg_mux_reachable(void);
+
 // Bring-up diagnostic: probes the mux and the gauge addresses. A gauge only ACKs at
 // 0x36/0x0B while its mux channel is open.
 void fg_i2c_scan(void);

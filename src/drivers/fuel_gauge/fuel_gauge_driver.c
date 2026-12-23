@@ -23,6 +23,17 @@
 
 // Largest downstream payload is a 2-byte register, so no large buffers needed.
 
+// Packs whose last read failed. fg_read_all() warns when a pack starts failing and logs when it reads again; meanwhile
+// fg_quiet is set while that pack is read, so a dead gauge doesn't log every register it fails on every 2 s cycle
+static bool fg_pack_failing[FG_NUM_PACKS];
+static bool fg_quiet = false;
+
+// Whether the mux answered its last select (fg_mux_select). Every gauge sits behind it, so once it stops answering (a
+// held or broken bus) the loops over the packs give up on the rest instead of failing on each in turn: each failed
+// transfer takes time, and all of it is spent holding i2c_sensors_bus_mutex, which the perovskite task waits on with
+// lock_mutex()'s 1 s limit (a fatal when exceeded; soak 20261221T195205Z, PMB bus held)
+static bool fg_mux_answering = true;
+
 // While the gauges are disabled (EPS_ID failed its device check), every pack reads as this placeholder
 static void fg_fill_disabled(fg_reading_t *out) {
     out->soc_pct = FG_DISABLED_SOC_PCT;
@@ -66,18 +77,27 @@ static status_t fg_mux_select(uint8_t channel) {
 
     uint8_t want = FG_MUX_CH(channel);
     if (fg_mux_raw_write(want) != 0) {
-        warning("fuel_gauge: mux select write failed (ch=%u)\n", channel);
+        if (!fg_quiet) {
+            warning("fuel_gauge: mux select write failed (ch=%u)\n", channel);
+        }
+        fg_mux_answering = false;
         return ERROR_I2C_FAILED;
     }
 
     // Read the control byte back to confirm the channel actually switched.
     uint8_t got = 0xFF;
     if (fg_mux_raw_read(&got) != 0) {
-        warning("fuel_gauge: mux control readback failed (ch=%u)\n", channel);
+        if (!fg_quiet) {
+            warning("fuel_gauge: mux control readback failed (ch=%u)\n", channel);
+        }
+        fg_mux_answering = false;
         return ERROR_I2C_FAILED;
     }
+    fg_mux_answering = true;
     if (got != want) {
-        warning("fuel_gauge: mux ch=%u readback 0x%02x != 0x%02x\n", channel, got, want);
+        if (!fg_quiet) {
+            warning("fuel_gauge: mux ch=%u readback 0x%02x != 0x%02x\n", channel, got, want);
+        }
         return ERROR_SANITY_CHECK_FAILED;
     }
     return SUCCESS;
@@ -128,21 +148,24 @@ static status_t fg_read_reg16(uint16_t reg, uint16_t *out) {
     i2c_m_sync_set_slaveaddr(&I2C_SENSORS, slave, I2C_M_SEVEN);
     int32_t rc = i2c_m_sync_cmd_read(&I2C_SENSORS, reg_byte, buf, 2);
     if (rc != 0) {
-        warning("fuel_gauge: read reg 0x%03x (slave 0x%02x) failed rc=%ld %s\n", reg, slave, (long)rc, fg_i2c_err_str(rc));
+        if (!fg_quiet) {
+            warning("fuel_gauge: read reg 0x%03x (slave 0x%02x) failed rc=%ld %s\n", reg, slave, (long)rc, fg_i2c_err_str(rc));
+        }
         return ERROR_I2C_FAILED;
     }
     *out = (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
     return SUCCESS;
 }
 
-// Writes a 16-bit little-endian register of the currently-selected gauge.
+// Writes a 16-bit little-endian register of the currently-selected gauge. The register byte and the word go in one
+// transfer: i2c_m_sync_cmd_write() sends the register byte, then the data after a repeated start, which the gauge takes
+// as a new write whose first byte (the word's low byte) is the register, so the word was never stored.
 static status_t fg_write_reg16(uint16_t reg, uint16_t value) {
     uint8_t slave = (reg < 0x100) ? FG_MAX_ADDR_LOW : FG_MAX_ADDR_HIGH;
-    uint8_t reg_byte = (uint8_t)(reg & 0xFF);
-    uint8_t buf[2] = {(uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
+    uint8_t buf[3] = {(uint8_t)(reg & 0xFF), (uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
 
-    i2c_m_sync_set_slaveaddr(&I2C_SENSORS, slave, I2C_M_SEVEN);
-    int32_t rc = i2c_m_sync_cmd_write(&I2C_SENSORS, reg_byte, buf, 2);
+    struct _i2c_m_msg msg = {.addr = slave, .flags = I2C_M_SEVEN | I2C_M_STOP, .len = sizeof(buf), .buffer = buf};
+    int32_t rc = i2c_m_sync_transfer(&I2C_SENSORS, &msg);
     if (rc != 0) {
         warning("fuel_gauge: write reg 0x%03x (slave 0x%02x) failed rc=%ld %s\n", reg, slave, (long)rc, fg_i2c_err_str(rc));
         return ERROR_I2C_FAILED;
@@ -194,7 +217,9 @@ static bool fg_reading_plausible(uint8_t channel, const fg_reading_t *r) {
         value = r->temp_c;
     }
     if (what != NULL) {
-        warning("fuel_gauge: pack %u %s %ld out of range, reading discarded\n", channel, what, (long)(value * 1000.0f));
+        if (!fg_quiet) {
+            warning("fuel_gauge: pack %u %s %ld out of range, reading discarded\n", channel, what, (long)(value * 1000.0f));
+        }
         (void)value; // unused when warning() compiles out
         return false;
     }
@@ -467,6 +492,9 @@ static void fg_wait_data_ready(const bool was_reset[FG_NUM_PACKS]) {
                 waiting[ch] = false;
             } else {
                 any_waiting = true;
+                if (!fg_mux_answering) {
+                    break; // The rest wait for the next poll
+                }
             }
         }
         fg_mux_disable();
@@ -514,6 +542,10 @@ status_t init_fuel_gauges(void) {
         if (fg_mux_select(ch) != SUCCESS) {
             warning("fuel_gauge: gauge %u unreachable (channel select failed)\n", ch + 1);
             result = ERROR_I2C_FAILED;
+            if (!fg_mux_answering) {
+                warning("fuel_gauge: mux not answering; gauges %u-%u not tried\n", ch + 2, FG_NUM_PACKS);
+                break;
+            }
             continue;
         }
 
@@ -545,13 +577,34 @@ static status_t fg_read_pack_locked(uint8_t channel, fg_reading_t *out) {
     }
 
     memset(out, 0, sizeof(*out));
-    ret_err_status(fg_mux_select(channel), "fuel_gauge: channel select failed in read_pack\n");
+    status_t result = fg_mux_select(channel);
+    if (result != SUCCESS) {
+        if (!fg_quiet) {
+            warning("fuel_gauge: channel select failed in read_pack\n");
+        }
+        return result;
+    }
 
     uint16_t soc = 0, batt = 0, current = 0, temp = 0;
-    ret_err_status(fg_read_reg16(MAX17205_REG_REPSOC, &soc), "fuel_gauge: RepSOC read failed\n");
-    ret_err_status(fg_read_reg16(MAX17205_REG_BATT, &batt), "fuel_gauge: Batt read failed\n");
-    ret_err_status(fg_read_reg16(MAX17205_REG_CURRENT, &current), "fuel_gauge: Current read failed\n");
-    ret_err_status(fg_read_reg16(MAX17205_REG_TEMP, &temp), "fuel_gauge: Temp read failed\n");
+    const struct {
+        uint16_t reg;
+        uint16_t *value;
+        const char *name;
+    } regs[] = {
+        {MAX17205_REG_REPSOC, &soc, "RepSOC"},
+        {MAX17205_REG_BATT, &batt, "Batt"},
+        {MAX17205_REG_CURRENT, &current, "Current"},
+        {MAX17205_REG_TEMP, &temp, "Temp"},
+    };
+    for (size_t i = 0; i < FG_ARRAY_LEN(regs); i++) {
+        result = fg_read_reg16(regs[i].reg, regs[i].value);
+        if (result != SUCCESS) {
+            if (!fg_quiet) {
+                warning("fuel_gauge: %s read failed\n", regs[i].name);
+            }
+            return result;
+        }
+    }
 
     out->soc_pct = fg_conv_soc(soc);
     out->pack_voltage = fg_conv_batt(batt);
@@ -600,15 +653,29 @@ status_t fg_read_all(fg_reading_t out[FG_NUM_PACKS]) {
     lock_mutex(i2c_sensors_bus_mutex);
     for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
         memset(&out[ch], 0, sizeof(out[ch]));
-        if (fg_read_pack_locked(ch, &out[ch]) != SUCCESS) {
-            warning("fuel_gauge: read of pack %u failed\n", ch + 1);
+        // Once the mux stops answering, the remaining packs fail without being tried (the first is always tried, so a
+        // mux that answers again is noticed)
+        fg_quiet = fg_pack_failing[ch];
+        const bool ok = (ch == 0 || fg_mux_answering) && fg_read_pack_locked(ch, &out[ch]) == SUCCESS;
+        fg_quiet = false;
+        if (!ok) {
+            if (!fg_pack_failing[ch]) {
+                warning("fuel_gauge: read of pack %u failed; not logged again until it reads\n", ch + 1);
+            }
             result = ERROR_I2C_FAILED;
+        } else if (fg_pack_failing[ch]) {
+            info("fuel_gauge: pack %u reads again\n", ch + 1);
         }
+        fg_pack_failing[ch] = !ok;
     }
 
     fg_mux_disable();
     unlock_mutex(i2c_sensors_bus_mutex);
     return result;
+}
+
+bool fg_mux_reachable(void) {
+    return fg_mux_answering;
 }
 
 /**

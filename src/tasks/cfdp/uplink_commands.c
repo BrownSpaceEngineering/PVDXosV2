@@ -14,6 +14,7 @@
 #include "tasks/display/display_task.h"
 #include "tasks/perovskite/perovskite_task.h"
 #include "tasks/uhf_radio/uhf_radio_task.h"
+#include "checks/device_checks.h"
 #include "telemetry/telemetry.h"
 
 /*
@@ -207,8 +208,8 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n) {
                 info("uplink: power override %u once the pass ends\n", parsed->args.power_mode);
                 break;
             case ENABLE_DISABLE_DEVICE:
-                // TODO: to be done through the device mock system
-                info("uplink: command type %u not implemented yet, ignored\n", parsed->type);
+                // Direct, as uplink_parse.h says: the device is off (or back on) from now
+                device_set_ground_enabled((device_id_t)parsed->args.device_state.device, parsed->args.device_state.enabled != 0);
                 break;
             default:
                 break; // uplink_packet_parse already rejects unknown types
