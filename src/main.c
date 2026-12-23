@@ -122,6 +122,17 @@ static void log_boot_record(void) {
         info("Boot: stage 2 copy %u\n", (unsigned int)record->stage2_slot);
     }
 
+    // Why the chip last reset (RSTC.RCAUSE, kept across the bootloader's jumps): a brownout or a watchdog expiry leaves no
+    // log line of its own, so this is the only trace of one
+    const uint8_t rcause = hri_rstc_read_RCAUSE_reg(RSTC);
+    info("Boot: reset cause 0x%02x%s%s%s%s%s%s%s%s\n", (unsigned int)rcause, (rcause & RSTC_RCAUSE_POR) ? " power-on" : "",
+         (rcause & RSTC_RCAUSE_BODCORE) ? " brownout-core" : "", (rcause & RSTC_RCAUSE_BODVDD) ? " brownout-VDD" : "",
+         (rcause & RSTC_RCAUSE_NVM) ? " NVM" : "", (rcause & RSTC_RCAUSE_EXT) ? " external" : "",
+         (rcause & RSTC_RCAUSE_WDT) ? " watchdog" : "", (rcause & RSTC_RCAUSE_SYST) ? " system" : "",
+         (rcause & RSTC_RCAUSE_BACKUP) ? " backup" : "");
+    (void)rcause; // unused when info() compiles out
+    logging_report_last_fatal();
+
     if (record->stage2_slot != BOOT_STAGE2_SLOT_FALLBACK) {
         info("Boot: MRAM modules at init %s/%s/%s, at handoff %s/%s/%s\n", mram_state_name(record->mram_status_init),
              mram_state_name(record->mram_status_init >> 2), mram_state_name(record->mram_status_init >> 4),

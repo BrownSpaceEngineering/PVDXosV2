@@ -106,12 +106,32 @@ void cfdp_checkin(void) {
  * Parks the task if the task manager is suspending it (leaving a pass state): drops the transaction, powers S-band off
  * and acknowledges, then waits to be suspended. Only called at the top of the main loop, where nothing is half sent
  */
+// Carries out the commands of a command file received whole and checked (Finished sent) whose transaction is ending
+// before the ground's ACK of the Finished arrived, once per transaction: the ground may send the same file again
+static void cfdp_salvage_verified_file(cfdp_transaction_t *txn, const char *why) {
+    static uint32_t last_salvaged_seq = 0;
+    if (txn->direction != CFDP_RECV || txn->state != CFDP_RECV_STATE_WAIT_FIN_ACK || txn->condition_code != CFDP_COND_NOERROR ||
+        txn->transaction_id.seq_num == last_salvaged_seq) {
+        return;
+    }
+    last_salvaged_seq = txn->transaction_id.seq_num;
+    info("cfdp: txn %lu: file verified, Finished not acknowledged (%s); carrying out its commands\n",
+         txn->transaction_id.seq_num, why);
+    uplink_commands_dispatch(txn->file_data, txn->file_size);
+}
+
 static void cfdp_park_if_stopped(void) {
     if (!stop_requested) {
         return;
     }
     if (cfdp_txn_store.active) {
-        warning("cfdp: leaving the pass state, dropping txn %lu\n", cfdp_txn_store.txn.transaction_id.seq_num);
+        cfdp_transaction_t *const txn = &cfdp_txn_store.txn;
+        // A command file received whole and checked (Finished sent), with only the ground's ACK of the Finished missing
+        // when the pass ends: carry out its commands anyway, as the ground keeps such a file (gr-ccsds endpoint.cpp).
+        // Otherwise a lost last ACK, or a UHF + S-band pass whose Finished went down on S-band to a ground that didn't
+        // receive it, throws the commands away (2026-12-22 bench soak)
+        cfdp_salvage_verified_file(txn, "the pass ended");
+        warning("cfdp: leaving the pass state, dropping txn %lu\n", txn->transaction_id.seq_num);
         cfdp_free_transaction();
     }
     radio_sband_close();
@@ -240,6 +260,8 @@ void main_cfdp(void *pvParameters) {
             } while (result == CFDP_RESULT_IN_PROGRESS && !cfdp_stop_requested());
 
             if (radio_sband_take_failure()) {
+                // A command file that came in whole on UHF is still good: carry out its commands (as in the park path)
+                cfdp_salvage_verified_file(txn, "S-band failed");
                 warning("cfdp: S-band failed, killing txn %lu\n", txn->transaction_id.seq_num);
                 cfdp_free_transaction();
             } else if (result == CFDP_RESULT_COMPLETE) {

@@ -50,6 +50,8 @@
 // The photodiodes have to agree on sunlight or eclipse for this many steps in a row (about 1 s) before it is reported,
 // so that noise near the terminator doesn't flip the state machine's input back and forth
 #define ADCS_SUNLIGHT_DEBOUNCE_STEPS 10
+// How often the sensor readings are logged (debug), in steps (about 5 s): for the flatsat test rig, without filling the log
+#define ADCS_SENSOR_LOG_STEPS 50
 
 // The RM3100 takes about 7 ms to measure all three axes at a cycle count of 200 (see its user manual), so this will
 // usually be enough on the first check
@@ -717,11 +719,34 @@ void adcs_update_sunlight(const float *const photodiodes, const bool photodiodes
     }
 }
 
+// For the flatsat test rig (flatsat-hil/hil/tests/test_real_devices.py), every ADCS_SENSOR_LOG_STEPS steps, in nT and
+// mrad/s as integers (the log has no %f). Skipped while the magnetometer reading is missing (NaN after a failed read,
+// which has already logged a warning); a gyro reading ADCS skips (flagged by the sensor, or a failed read) is logged as
+// "flagged"
+static void adcs_log_sensors(const float *const mag_tesla, const float *const gyro_rad_s) {
+    static uint32_t steps = 0;
+    if (++steps < ADCS_SENSOR_LOG_STEPS) {
+        return;
+    }
+    steps = 0;
+    if (!isfinite(mag_tesla[0]) || !isfinite(mag_tesla[1]) || !isfinite(mag_tesla[2])) {
+        return;
+    }
+    if (!isfinite(gyro_rad_s[0]) || !isfinite(gyro_rad_s[1]) || !isfinite(gyro_rad_s[2])) {
+        debug("adcs: mag [%ld,%ld,%ld] nT, gyro flagged\n", lroundf(mag_tesla[0] * 1e9f), lroundf(mag_tesla[1] * 1e9f),
+              lroundf(mag_tesla[2] * 1e9f));
+        return;
+    }
+    debug("adcs: mag [%ld,%ld,%ld] nT, gyro [%ld,%ld,%ld] mrad/s\n", lroundf(mag_tesla[0] * 1e9f), lroundf(mag_tesla[1] * 1e9f),
+          lroundf(mag_tesla[2] * 1e9f), lroundf(gyro_rad_s[0] * 1e3f), lroundf(gyro_rad_s[1] * 1e3f), lroundf(gyro_rad_s[2] * 1e3f));
+}
+
 void adcs_read_sensors(float *const mag_tesla, float *const gyro_rad_s, float *const photodiodes) {
     sensor_fault = false;
     adcs_read_magnetometer(mag_tesla);
     adcs_read_gyro(gyro_rad_s);
     adcs_update_sunlight(photodiodes, adcs_read_photodiodes(photodiodes) == SUCCESS);
+    adcs_log_sensors(mag_tesla, gyro_rad_s);
 }
 
 /* ---------- ACTUATORS, TELEMETRY AND STATE MACHINE ---------- */
@@ -735,6 +760,9 @@ void adcs_drive_magnetorquers(const float *const currents) {
     float duty[3];
     for (size_t i = 0; i < 3; i++) {
         duty[i] = isfinite(currents[i]) ? currents[i] * resistance_scale / MTQ_FULL_DUTY_CURRENT_A[i] : 0.0f;
+        // The temperature correction can ask for a little over full; the driver would clamp it anyway, and the log
+        // below should show what the coils actually get
+        duty[i] = duty[i] > 1.0f ? 1.0f : duty[i] < -1.0f ? -1.0f : duty[i];
     }
 
     // TODO(blocked on hardware team): confirm positive duty gives a positive moment; a reversed coil makes B-dot spin us up
