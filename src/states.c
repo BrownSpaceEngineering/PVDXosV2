@@ -229,39 +229,39 @@ state_t mission_states[NUM_STATES];
 void init_states(void) {
     // TODO: remove once every state has its own line below. Until then, a state that is not set up
     // runs only the always-on tasks and goes straight back to idle.
-    // The fuel gauge task runs in every state: it supplies battery_level, which LOW_POWER_IDLE needs to recover.
+    // The fuel gauge task runs in every state: it supplies battery_level, which LOW_POWER_IDLE needs to recover. So does
+    // the thermistor task: it runs the heaters, and a state that suspended it could leave a heater on (or off) for as long
+    // as the state lasts.
     for (state_id_t state = 0; state < NUM_STATES; state++) {
         mission_states[state] =
-            (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task},
+            (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task},
                       .fetch_next_state = unimplemented_next_state};
     }
 
-    // TODO: the thermistor task is a SENSOR task but no state lists it yet, so the state machine suspends it on entering
-    // STATE_IDLE and it never runs (no heater control). Add p_thermistor_task to the states that need it.
     // CFDP only runs in the pass states: transactions only live as long as a pass anyway
     mission_states[STATE_UHF_PASS] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
                   .fetch_next_state = uhf_pass_next_state};
     mission_states[STATE_REFLASH] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task, p_reflash_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task, p_reflash_task},
                   .fetch_next_state = reflash_next_state,
                   .on_enter = reflash_on_enter};
     mission_states[STATE_IDLE] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task},
                   .fetch_next_state = idle_next_state,
                   .on_enter = idle_on_enter};
     mission_states[STATE_PEROVSKITE_CAPTURE] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_perovskite_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task, p_perovskite_task},
                   .fetch_next_state = perovskite_capture_next_state,
                   .on_enter = perovskite_capture_on_enter};
     mission_states[STATE_PICTURE_CAPTURE] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_display_task, p_camera_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task, p_display_task, p_camera_task},
                   .fetch_next_state = picture_capture_next_state,
                   .on_enter = picture_capture_on_enter};
     mission_states[STATE_SBAND_PASS] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task, p_cfdp_task},
                   .fetch_next_state = sband_pass_next_state};
     mission_states[STATE_LOW_POWER_IDLE] =
-        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_adcs_task, p_uhf_radio_task},
+        (state_t){.enabled_tasks = {p_fuel_gauge_task, p_thermistor_task, p_adcs_task, p_uhf_radio_task},
                   .fetch_next_state = low_power_idle_next_state};
 }
