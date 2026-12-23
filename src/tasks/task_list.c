@@ -136,7 +136,8 @@ pvdx_task_t fuel_gauge_task = {.name = "FuelGauge",
                                .pvParameters = NULL,
                                .priority = 2,
                                .task_tcb = &fuel_gauge_mem.fuel_gauge_task_tcb,
-                               .watchdog_timeout_ms = 10000,
+                               .watchdog_timeout_ms = 30000, // Slow I2C with retries and gauge restarts: a held sensors bus took it past
+                                  // 10 s at boot (2026-12-22 bench). Still well inside the hardware watchdog's reach
                                .last_checkin_time_ticks = 0xDEADBEEF,
                                .has_registered = false,
                                .task_type = SENSOR};
