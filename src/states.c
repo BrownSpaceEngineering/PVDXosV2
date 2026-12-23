@@ -80,8 +80,10 @@ static state_id_t idle_next_state(const input_t *const input) {
     return STATE_IDLE;
 }
 
+// Low power ends a sweep too (IDLE then picks LOW_POWER_IDLE): otherwise a sweep that keeps failing, with its I2C bus
+// held say, runs to PEROVSKITE_CAPTURE_TIMEOUT_MS on a battery that's empty (2026-12-22 bench soak)
 static state_id_t perovskite_capture_next_state(const input_t *const input) {
-    if (input->perovskite_data_ready_for_downlink || input->uhf_pass_pending || input->sband_pass_pending)
+    if (power_low(input) || input->perovskite_data_ready_for_downlink || input->uhf_pass_pending || input->sband_pass_pending)
         // TODO: perov task needs to implement on_suspend
         return STATE_IDLE;
     if (ticks_in_state(input) >= pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS))

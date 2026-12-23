@@ -32,6 +32,11 @@
 // then (on the flat sat, failed steps and fuel gauge bus errors within 2 s of a UHF beacon burst starting, soak
 // 20261221T200604Z; a pixel select that failed once lost all 64 of its steps, soak 20261221T201857Z)
 #define PEROVSKITE_I2C_ATTEMPTS 2U
+// A pixel whose steps keep failing (after their retries) gives up on the rest of its steps, recorded as
+// PEROVSKITE_SAMPLE_INVALID: with the measurement chain dead (an INA226 that never converts, say) each step waits out
+// its conversion timeouts, and 16 x 64 of them would run past PEROVSKITE_CAPTURE_TIMEOUT_MS, so the sweep would never
+// finish (2026-12-22 bench, INA226 no_cvrf). Isolated failures, such as one during a UHF transmission, don't add up
+#define PEROVSKITE_MAX_FAILURES_IN_A_ROW 4U
 // Wait before trying the hardware setup again: longer than one UHF frame on the air (about 175 ms), so a setup that
 // failed during a burst isn't tried again inside it (soak 20261221T210912Z: the setup and the device check both
 // failed in one beacon burst, and the perovskite board was disabled for five minutes)
@@ -319,6 +324,7 @@ static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
 
     status_t result = SUCCESS;
     uint32_t pixel_failed_steps = 0; // Only the first failed step of a pixel is logged, then a count once it's done
+    uint32_t failed_in_a_row = 0;
     for (uint32_t step = sweep.step_count; step < PEROVSKITE_STEP_COUNT; step++) {
         p_samples[step] = PEROVSKITE_SAMPLE_INVALID; // Not measured at this resolution
     }
@@ -344,7 +350,20 @@ static status_t perovskite_sweep_pixel(uint8_t pixel, int16_t *p_samples) {
                 }
                 pixel_failed_steps++;
                 hardware_ready = false;
+                if (++failed_in_a_row >= PEROVSKITE_MAX_FAILURES_IN_A_ROW && step + 1 < sweep.step_count) {
+                    const uint32_t skipped = sweep.step_count - (step + 1);
+                    for (uint32_t rest = step + 1; rest < sweep.step_count; rest++) {
+                        p_samples[rest] = PEROVSKITE_SAMPLE_INVALID;
+                    }
+                    sweep.failed_steps += skipped;
+                    pixel_failed_steps += skipped;
+                    warning("perovskite: px %u: %lu steps failed in a row, skipping the rest\n", pixel,
+                            (unsigned long)failed_in_a_row);
+                    break;
+                }
             }
+        } else {
+            failed_in_a_row = 0;
         }
     }
     if (pixel_failed_steps > 1) {
