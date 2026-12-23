@@ -51,7 +51,6 @@ typedef struct device_check_state {
     bool checking;              // the check function is running, so its own driver calls get through the gate
     bool ever_checked;          // a result exists, so a later change of it gets logged
     TickType_t last_check_tick; // when the check function last ran
-    bool ground_disabled;       // turned off by the ground (ENABLE_DISABLE_DEVICE): stays off, unchecked, until turned on
 } device_check_state_t;
 
 static device_check_state_t device_states[NUM_DEVICES] = {0}; // inits every field to false/0 for each entry
@@ -125,7 +124,7 @@ bool check_device(device_id_t device_id) {
             telemetry_update_device_disabled(device_id, true);
         } else if (valid && state->ever_checked && !was_valid) {
             info("%s re-enabled\n", device_name_of(device_id));
-            telemetry_update_device_disabled(device_id, device_disabled(device_id));
+            telemetry_update_device_disabled(device_id, false);
         }
         state->ever_checked = true;
     }
@@ -137,27 +136,11 @@ bool device_disabled(device_id_t device_id) {
         return false;
     }
     const device_check_state_t *const state = &device_states[device_id];
-    return state->ground_disabled || (state->checked && !state->valid && !state->checking);
-}
-
-void device_set_ground_enabled(device_id_t device_id, bool enabled) {
-    if (device_id >= NUM_DEVICES) {
-        warning("device_checks: ground %s of unknown device %u ignored\n", enabled ? "enable" : "disable", (unsigned)device_id);
-        return;
-    }
-    device_check_state_t *const state = &device_states[device_id];
-    if (state->ground_disabled == !enabled) {
-        return;
-    }
-    state->ground_disabled = !enabled;
-    info("%s %s by the ground\n", device_name_of(device_id), enabled ? "enabled" : "disabled");
-    // Back on, it goes by its last check again (a device that failed it stays off until device_recheck_if_due())
-    telemetry_update_device_disabled(device_id, device_disabled(device_id));
+    return state->checked && !state->valid && !state->checking;
 }
 
 void device_recheck_if_due(device_id_t device_id) {
-    // Not one the ground turned off: that stays off until the ground turns it on
-    if (!device_disabled(device_id) || device_states[device_id].ground_disabled) {
+    if (!device_disabled(device_id)) {
         return;
     }
     if (xTaskGetTickCount() - device_states[device_id].last_check_tick < pdMS_TO_TICKS(DEVICE_RECHECK_INTERVAL_MS)) {

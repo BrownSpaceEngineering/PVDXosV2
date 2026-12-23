@@ -1291,16 +1291,17 @@ void test_uplink_parse(void) {
     // Each is an uplink file as CFDP hands it over (no SPP headers), with a preamble with callsign GROUND_CALLSIGN and
     // timestamp 0x01020304
 
-    // Seven commands: take IV curve with sampling resolution 64, kepler coefficients {97.5, 120.25, 2^-10, -45.5, 270,
-    // 15.0625}, ADCS parameters (epoch JD 2461357.25, {3.75, -0.5, 0.15625, 1, -2.5, 15.0625}, B* 2^-13), enable device 8
-    // (display), reboot 1, send photo -2, transmit on/off 0
-    uint8_t multi[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x73, 0x00, 0x07, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00,
-                       0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x18, 0x42, 0xC3, 0x00, 0x00, 0x42, 0xF0,
-                       0x80, 0x00, 0x3A, 0x80, 0x00, 0x00, 0xC2, 0x36, 0x00, 0x00, 0x43, 0x87, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x00,
-                       0x0B, 0x00, 0x00, 0x00, 0x24, 0x41, 0x42, 0xC7, 0x56, 0xA0, 0x00, 0x00, 0x00, 0x40, 0x70, 0x00, 0x00, 0xBF, 0x00,
-                       0x00, 0x00, 0x3E, 0x20, 0x00, 0x00, 0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x39,
-                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x01, 0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x01,
-                       0x00, 0x07, 0x00, 0x00, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0xFE, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00};
+    // Six commands: take IV curve with sampling resolution 64, kepler coefficients {97.5, 120.25, 2^-10, -45.5, 270,
+    // 15.0625}, ADCS parameters (epoch JD 2461357.25, {3.75, -0.5, 0.15625, 1, -2.5, 15.0625}, B* 2^-13), reboot 1,
+    // send photo -2, transmit on/off 0
+    uint8_t multi[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x6A, 0x00, 0x06, 0x01, 0x02, 0x03, 0x04, 0x00, 0x02,
+                       0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x00, 0x18, 0x42, 0xC3,
+                       0x00, 0x00, 0x42, 0xF0, 0x80, 0x00, 0x3A, 0x80, 0x00, 0x00, 0xC2, 0x36, 0x00, 0x00, 0x43, 0x87,
+                       0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x24, 0x41, 0x42, 0xC7, 0x56,
+                       0xA0, 0x00, 0x00, 0x00, 0x40, 0x70, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00,
+                       0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x41, 0x71, 0x00, 0x00, 0x39, 0x00, 0x00, 0x00,
+                       0x00, 0x05, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x07, 0x00, 0x00, 0x00, 0x04, 0xFF, 0xFF, 0xFF,
+                       0xFE, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00};
     static uplink_packet_t packet; // static so it doesn't use up the test's stack
     bool err;
 
@@ -1309,7 +1310,7 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(!err, "multi parse\n");
     PVDX_ASSERT_MSG(memcmp(packet.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) == 0, "multi callsign\n");
     PVDX_ASSERT_MSG(packet.message_size == sizeof(multi) - UPLINK_PREAMBLE_SIZE, "multi message_size excludes preamble\n");
-    PVDX_ASSERT_MSG(packet.n_cmds == 7, "multi n_cmds\n");
+    PVDX_ASSERT_MSG(packet.n_cmds == 6, "multi n_cmds\n");
     PVDX_ASSERT_MSG(packet.timestamp == 0x01020304, "multi timestamp\n");
 
     uplink_parsed_cmd_t *cmd = packet.cmds;
@@ -1332,12 +1333,9 @@ void test_uplink_parse(void) {
                         same_float(adcs->mean_motion, 15.0625f) && same_float(adcs->bstar, 0.0001220703125f),
                     "multi adcs parameters\n");
 
-    PVDX_ASSERT_MSG(
-        cmd[3].type == ENABLE_DISABLE_DEVICE && cmd[3].args.device_state.device == DISPLAY_ID && cmd[3].args.device_state.enabled,
-        "multi enable/disable device\n");
-    PVDX_ASSERT_MSG(cmd[4].type == REBOOT && cmd[4].args.reboot == 1, "multi reboot\n");
-    PVDX_ASSERT_MSG(cmd[5].type == SEND_PHOTO && cmd[5].args.photo_count == -2, "multi send photo (negative)\n");
-    PVDX_ASSERT_MSG(cmd[6].type == TRANSMIT_ON_OFF && cmd[6].data_size == 1 && cmd[6].args.transmit == 0, "multi transmit on/off\n");
+    PVDX_ASSERT_MSG(cmd[3].type == REBOOT && cmd[3].args.reboot == 1, "multi reboot\n");
+    PVDX_ASSERT_MSG(cmd[4].type == SEND_PHOTO && cmd[4].args.photo_count == -2, "multi send photo (negative)\n");
+    PVDX_ASSERT_MSG(cmd[5].type == TRANSMIT_ON_OFF && cmd[5].data_size == 1 && cmd[5].args.transmit == 0, "multi transmit on/off\n");
 
     // Bytes after the end given by message_size are ignored
     uint8_t padded[sizeof(multi) + 4] = {0};
@@ -1409,11 +1407,11 @@ void test_uplink_parse(void) {
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad, sizeof(bad)), "message size past the end rejected\n");
 
     memcpy(bad, multi, sizeof(multi));
-    bad[11] = 8; // one more command than there is
+    bad[11] = 7; // one more command than there is
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad, sizeof(bad)), "too many commands for uplink rejected\n");
 
     memcpy(bad, multi, sizeof(multi));
-    bad[11] = 6; // one less command than there is, so the last one is left over
+    bad[11] = 5; // one less command than there is, so the last one is left over
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad, sizeof(bad)), "left over bytes rejected\n");
 
     memcpy(bad, multi, sizeof(multi));
@@ -1433,15 +1431,10 @@ void test_uplink_parse(void) {
                           0x01, 0x02, 0x03, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x40};
     PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_size, sizeof(bad_size)), "wrong command data size rejected\n");
 
-    // Enable device 12, which is NUM_DEVICES
-    uint8_t bad_device[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
-                            0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x0C, 0x01};
-    PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device, sizeof(bad_device)), "unknown device rejected\n");
-
-    // Device 8 (display) set to state 2, which is neither enabled nor disabled
-    uint8_t bad_device_state[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
-                                  0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x02};
-    PVDX_ASSERT_MSG(uplink_packet_parse(&packet, bad_device_state, sizeof(bad_device_state)), "unknown device state rejected\n");
+    // Command type 0 is reserved (it was ENABLE_DISABLE_DEVICE): what used to enable device 8 (display) is rejected
+    uint8_t reserved_type[] = {GROUND_CALLSIGN_BYTES, 0x00, 0x00, 0x00, 0x09, 0x00, 0x01, 0x01,
+                               0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x08, 0x01};
+    PVDX_ASSERT_MSG(uplink_packet_parse(&packet, reserved_type, sizeof(reserved_type)), "reserved command type 0 rejected\n");
 }
 
     // Tests that the hard float ABI works: FPU arithmetic, float args/returns passed in s registers, and libm calls.

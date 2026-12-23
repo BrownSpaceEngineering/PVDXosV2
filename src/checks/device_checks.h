@@ -68,12 +68,6 @@ bool check_and_uncheck_device(device_id_t device_id);
 bool device_disabled(device_id_t device_id);
 
 /**
- * \brief The ground's ENABLE_DISABLE_DEVICE: a device turned off is disabled (driver calls are no-ops) and not re-checked
- * until turned on again; turned on, it goes by its last check again
- */
-void device_set_ground_enabled(device_id_t device_id, bool enabled);
-
-/**
  * \brief re-runs the check of a disabled device once DEVICE_RECHECK_INTERVAL_MS has passed since its last check, so a
  * device that comes back is enabled again. Call it from the loop of the task that owns the device.
  */
