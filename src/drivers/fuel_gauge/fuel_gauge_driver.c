@@ -157,14 +157,15 @@ static status_t fg_read_reg16(uint16_t reg, uint16_t *out) {
     return SUCCESS;
 }
 
-// Writes a 16-bit little-endian register of the currently-selected gauge.
+// Writes a 16-bit little-endian register of the currently-selected gauge. The register byte and the word go in one
+// transfer: i2c_m_sync_cmd_write() sends the register byte, then the data after a repeated start, which the gauge takes
+// as a new write whose first byte (the word's low byte) is the register, so the word was never stored.
 static status_t fg_write_reg16(uint16_t reg, uint16_t value) {
     uint8_t slave = (reg < 0x100) ? FG_MAX_ADDR_LOW : FG_MAX_ADDR_HIGH;
-    uint8_t reg_byte = (uint8_t)(reg & 0xFF);
-    uint8_t buf[2] = {(uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
+    uint8_t buf[3] = {(uint8_t)(reg & 0xFF), (uint8_t)(value & 0xFF), (uint8_t)(value >> 8)};
 
-    i2c_m_sync_set_slaveaddr(&I2C_SENSORS, slave, I2C_M_SEVEN);
-    int32_t rc = i2c_m_sync_cmd_write(&I2C_SENSORS, reg_byte, buf, 2);
+    struct _i2c_m_msg msg = {.addr = slave, .flags = I2C_M_SEVEN | I2C_M_STOP, .len = sizeof(buf), .buffer = buf};
+    int32_t rc = i2c_m_sync_transfer(&I2C_SENSORS, &msg);
     if (rc != 0) {
         warning("fuel_gauge: write reg 0x%03x (slave 0x%02x) failed rc=%ld %s\n", reg, slave, (long)rc, fg_i2c_err_str(rc));
         return ERROR_I2C_FAILED;
