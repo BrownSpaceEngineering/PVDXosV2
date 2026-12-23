@@ -117,7 +117,7 @@ static void save_record(void) {
     // BEFORE-FLIGHT: uncomment and test
     // gpio_set_pin_level(BURN, on);
 #ifdef BURN_BENCH
-    gpio_set_pin_level(BURN, on); // The bench test records the pin with the tester
+    // gpio_set_pin_level(BURN, on); // The bench test records the pin with the tester
 #endif
     info_impl("[+] Burn pin (PB29) %s at %lu s\n", on ? "on" : "off", (unsigned long)record.mission_s);
 }
