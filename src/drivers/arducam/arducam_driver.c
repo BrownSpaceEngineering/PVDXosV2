@@ -381,14 +381,29 @@ static size_t fifo_read(void *ctx, uint8_t *buf, size_t cap) {
         ardu_xfer.size = n;
         spi_m_sync_transfer(&SPI_CAMERA, &ardu_xfer);
         p_reader->remaining -= n;
-        watchdog_checkin(p_camera_task);
+        // camera-focus branch: main.c's focus loop captures before the scheduler starts, with no camera task to check in
+        if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
+            watchdog_checkin(p_camera_task);
+        }
     }
     return n;
 }
 
+// camera-focus branch: how long write_rtt() waits for the host to make room on the image channel before giving up on
+// the photo (main.c's focus loop feeds the 16 s hardware watchdog once per photo)
+#define ARDUCAM_RTT_WAIT_MS 1000u
+
 // jpeg_restart_write_fns
 static bool write_rtt(void *ctx, const uint8_t *buf, size_t len) {
     (void)ctx;
+    // camera-focus branch: wait for the host to read channel 2 instead of dropping what doesn't fit its 4 KB buffer
+    // (NO_BLOCK_SKIP drops a whole write), which would leave gaps in a photo whenever the host fell behind
+    for (uint32_t waited_ms = 0; SEGGER_RTT_GetAvailWriteSpace(CAMERA_RTT_OUTPUT_CHANNEL) < len; waited_ms++) {
+        if (waited_ms >= ARDUCAM_RTT_WAIT_MS) {
+            return false; // jpeg_add_restart_markers() stops writing; capture_rtt() warns and still logs IMG_END
+        }
+        os_delay_ms(1);
+    }
     SEGGER_RTT_Write(CAMERA_RTT_OUTPUT_CHANNEL, buf, (unsigned)len);
     return true;
 }

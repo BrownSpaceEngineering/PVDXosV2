@@ -17,6 +17,7 @@
 
 #include "../bootloader/src/image_format.h"
 #include "SEGGER_RTT.h"
+#include "arducam_driver.h" // camera-focus branch: focus_loop()
 #include "boot_record.h"
 #include "burn/burn.h"
 #include "ccsds/ccsds.h"
@@ -223,6 +224,66 @@ static void log_boot_record(void) {
     record->magic = 0u;
 }
 
+/* ---------- CAMERA FOCUS LOOP (bench branch camera-focus: not for flight) ---------- */
+
+// Shows a checkerboard on the display and streams a photo of it over RTT every FOCUS_PERIOD_MS, forever, for focusing
+// the camera on the display: scripts/focus_view.py saves the photos and scores their sharpness. It runs instead of the
+// device checks and the scheduler, so no task starts and nothing transmits.
+#define FOCUS_PERIOD_MS 2000u // Start to start; an 800x600 photo takes about 1.2 s to read and send
+#define FOCUS_SQUARE_PX 8u    // Even, so both pixels of a byte fall in the same square
+#define FOCUS_CYCLES_PER_MS (CONF_CPU_FREQUENCY / 1000u)
+
+static color_t focus_checkerboard[DISPLAY_BUFFER_SIZE];
+
+static void focus_loop(void) {
+    for (uint32_t y = 0; y < SSD1362_HEIGHT; y++) {
+        for (uint32_t x = 0; x < SSD1362_WIDTH; x += 2) {
+            const bool lit = ((x / FOCUS_SQUARE_PX) + (y / FOCUS_SQUARE_PX)) % 2u == 0u;
+            focus_checkerboard[y * (SSD1362_WIDTH / 2) + x / 2] = lit ? 0xFF : 0x00;
+        }
+    }
+    watchdog_feed(WDT);
+    if (init_display_hardware() == SUCCESS) {
+        display_set_buffer(focus_checkerboard);
+        if (display_update() == SUCCESS) {
+            info("focus: checkerboard on the display (%u px squares)\n", FOCUS_SQUARE_PX);
+        } else {
+            warning("focus: drawing the checkerboard failed\n");
+        }
+    } else {
+        warning("focus: display init failed\n");
+    }
+
+    if (SEGGER_RTT_ConfigUpBuffer(CAMERA_RTT_OUTPUT_CHANNEL, "Image", camera_rtt_image_buffer, sizeof(camera_rtt_image_buffer),
+                                  SEGGER_RTT_MODE_NO_BLOCK_SKIP) < 0) {
+        warning("focus: couldn't configure the RTT image channel\n");
+    }
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk; // The cycle counter times the period (init_rtc_hardware() also does)
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+    bool camera_ready = false;
+    for (uint32_t photo = 1;; photo++) {
+        const uint32_t start = DWT->CYCCNT;
+        watchdog_feed(WDT);
+        if (!camera_ready) {
+            camera_ready = init_arducam_hardware(ARDUCAM_DEFAULT_RESOLUTION) == SUCCESS; // Includes a 1 s exposure settle
+            if (!camera_ready) {
+                warning("focus: camera init failed, retrying\n");
+            }
+            watchdog_feed(WDT);
+        }
+        if (camera_ready) {
+            const status_t result = capture_rtt();
+            info("focus: photo %lu %s\n", (unsigned long)photo, result == SUCCESS ? "sent" : "failed");
+            camera_ready = result == SUCCESS; // A failed capture inits the camera again
+        }
+        const uint32_t elapsed_ms = (DWT->CYCCNT - start) / FOCUS_CYCLES_PER_MS;
+        if (elapsed_ms < FOCUS_PERIOD_MS) {
+            os_delay_ms(FOCUS_PERIOD_MS - elapsed_ms);
+        }
+    }
+}
+
 void pvdx_main(void) {
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
@@ -286,6 +347,8 @@ void pvdx_main(void) {
     }
 
     log_boot_record();
+
+    focus_loop(); // camera-focus branch: never returns
 
     // Before the tests, which exercise the USLP transmit path and its mutex
     ccsds_init();
