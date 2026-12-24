@@ -298,6 +298,12 @@ static status_t perovskite_measure_step(uint8_t pixel, uint32_t step, int16_t *p
     }
     *p_current = (int16_t)(current_na / INA226_CURRENT_LSB_NA);
     info("perovskite: px %2u step %2lu set %4lu mV I %8ld nA\n", pixel, (unsigned long)step, (unsigned long)step_mv, (long)current_na);
+    // pmb-bus-diag (bench only): the measurement node and follower voltages, to see whether FOLLOW drives PIXEL+
+    ina226_measurement_t diag = {0};
+    if (ina226_read_measurement(&diag) == SUCCESS) {
+        info("perovskite: diag px %2u step %2lu bus %7lu uV follow %7ld uV shunt %8ld nV I %8ld nA\n", pixel,
+             (unsigned long)step, (unsigned long)diag.bus_uv, (long)diag.follow_uv, (long)diag.shunt_nv, (long)diag.current_na);
+    }
     return SUCCESS;
 }
 
