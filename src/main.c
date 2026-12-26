@@ -17,6 +17,9 @@
 
 #include "../bootloader/src/image_format.h"
 #include "SEGGER_RTT.h"
+#include "drivers/pmb/adg734.h"  // pixel11-sweep branch
+#include "drivers/pmb/ina226.h"  // pixel11-sweep branch
+#include "drivers/pmb/pvd_dac.h" // pixel11-sweep branch
 #include "boot_record.h"
 #include "burn/burn.h"
 #include "ccsds/ccsds.h"
@@ -223,6 +226,51 @@ static void log_boot_record(void) {
     record->magic = 0u;
 }
 
+/* ---------- PIXEL 11 SWEEP (throwaway branch pixel11-sweep) ---------- */
+
+// Selects PIXEL11+ (J5-12) on the PMB and ramps the DAC from 0 to 3.3 V over and over, forever, logging the INA226's
+// reading at every step. Runs instead of the device checks and the scheduler: no task starts and nothing transmits.
+#define SWEEP_PIXEL 10u   // Firmware pixel 10 is PIXEL11+ (adg734.h)
+#define SWEEP_STEPS 64u
+#define SWEEP_STEP_MS 100u // A ramp every 6.4 s
+
+static void pixel11_sweep_loop(void) {
+    watchdog_feed(WDT);
+    status_t status = ina226_init();
+    if (status != SUCCESS) {
+        warning("pixel11: INA226 init failed (%d)\n", status);
+    }
+    if ((status = adg734_init()) != SUCCESS) {
+        warning("pixel11: ADG734/MCP23017 init failed (%d)\n", status);
+    }
+    if ((status = pvd_dac_init()) != SUCCESS) {
+        warning("pixel11: DAC init failed (%d)\n", status);
+    }
+    for (uint32_t sweep = 1;; sweep++) {
+        uint8_t selected = PMB_PIXEL_NONE;
+        if (adg734_select_pixel(SWEEP_PIXEL) != SUCCESS || adg734_read_selected(&selected) != SUCCESS ||
+            selected != SWEEP_PIXEL) {
+            warning("pixel11: selecting pixel %u failed (selected %u)\n", SWEEP_PIXEL, selected);
+        }
+        for (uint32_t step = 0; step < SWEEP_STEPS; step++) {
+            watchdog_feed(WDT);
+            const uint16_t code = (uint16_t)(step * PVD_DAC_MAX_CODE / (SWEEP_STEPS - 1u));
+            if (pvd_dac_set_code(code) != SUCCESS) {
+                warning("pixel11: DAC write failed\n");
+            }
+            os_delay_ms(SWEEP_STEP_MS);
+            ina226_measurement_t m = {0};
+            if (ina226_read_measurement(&m) == SUCCESS) {
+                info("pixel11: sweep %lu step %2lu dac %4lu mV bus %7lu uV follow %7ld uV I %8ld nA\n", (unsigned long)sweep,
+                     (unsigned long)step, (unsigned long)((uint32_t)code * PVD_DAC_VREF_MV / PVD_DAC_MAX_CODE),
+                     (unsigned long)m.bus_uv, (long)m.follow_uv, (long)m.current_na);
+            } else {
+                warning("pixel11: INA226 read failed\n");
+            }
+        }
+    }
+}
+
 void pvdx_main(void) {
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
@@ -286,6 +334,8 @@ void pvdx_main(void) {
     }
 
     log_boot_record();
+
+    pixel11_sweep_loop(); // pixel11-sweep branch: never returns
 
     // Before the tests, which exercise the USLP transmit path and its mutex
     ccsds_init();
