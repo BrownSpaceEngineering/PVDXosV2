@@ -57,6 +57,15 @@ static bool power_recovered(const input_t *const input) {
     return input->battery_level > RECOVERED_BATTERY_LEVEL;
 }
 
+_Static_assert(PEROVSKITE_ECLIPSE_INTERVAL_S <= UINT32_MAX / configTICK_RATE_HZ / 2u, "perovskite interval must fit a tick count");
+
+// Whether a perovskite sweep is due: PEROVSKITE_SUNLIGHT_INTERVAL_S since the last attempt in sunlight,
+// PEROVSKITE_ECLIPSE_INTERVAL_S in darkness. Counted from the last attempt, so a failed sweep isn't retried before then
+static bool perovskite_sweep_due(const input_t *const input) {
+    const TickType_t interval = STATE_S_TO_TICKS(input->in_sunlight ? PEROVSKITE_SUNLIGHT_INTERVAL_S : PEROVSKITE_ECLIPSE_INTERVAL_S);
+    return input->current_tick - input->last_perovskite_tick >= interval;
+}
+
 static state_id_t low_power_idle_next_state(const input_t *const input) {
     if (power_recovered(input))
         return STATE_IDLE;
@@ -73,16 +82,27 @@ static state_id_t idle_next_state(const input_t *const input) {
         return STATE_SBAND_PASS;
     if ((!input->photo_taken_for_downlink && input->in_sunlight) || photo_override_due(input))
         return STATE_PICTURE_CAPTURE;
-    if (!input->perovskite_data_ready_for_downlink && input->in_sunlight)
+    if (perovskite_sweep_due(input))
         return STATE_PEROVSKITE_CAPTURE;
     if (input->current_tick - input->last_reflash_tick > pdMS_TO_TICKS(REFLASH_INTERVAL_MS))
         return STATE_REFLASH;
     return STATE_IDLE;
 }
 
+// Stays until the perovskite task reports the sweep finished, whether it was saved or not: the next one waits for
+// perovskite_sweep_due(). Low power, a pass and the timeout end it early; leaving suspends the perovskite task, which
+// stops at a safe point and keeps no partial sweep. Every exit goes back to IDLE
 static state_id_t perovskite_capture_next_state(const input_t *const input) {
-    if (input->perovskite_data_ready_for_downlink || input->uhf_pass_pending || input->sband_pass_pending)
-        // TODO: perov task needs to implement on_suspend
+    if (power_low(input) || input->uhf_pass_pending || input->sband_pass_pending)
+        return STATE_IDLE;
+    // perovskite_capture_on_enter's input update goes through the command queue, so it may not have been applied yet.
+    // Until it has, perovskite_sweep_in_progress is still false from the last sweep; wait rather than leaving
+    if (input->last_perovskite_tick != input->last_transition_tick) {
+        if (ticks_in_state(input) >= pdMS_TO_TICKS(PEROVSKITE_START_TIMEOUT_MS))
+            return STATE_IDLE; // the update was lost, so the attempt wasn't recorded: IDLE will come back here
+        return STATE_PEROVSKITE_CAPTURE;
+    }
+    if (!input->perovskite_sweep_in_progress)
         return STATE_IDLE;
     if (ticks_in_state(input) >= pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS))
         return STATE_IDLE;
@@ -211,10 +231,28 @@ static void reflash_on_enter(state_id_t previous_state, const input_t *const inp
     }
 }
 
+// Records the attempt, so that IDLE waits a whole interval before the next one even if this one fails, then starts the
+// sweep. As with reflash_on_enter, the entry tick is used so that perovskite_capture_next_state can tell when the update
+// has been applied
 static void perovskite_capture_on_enter(state_id_t previous_state, const input_t *const input) {
-    command_t cmd = get_perovskite_sweep_command();
-    const status_t status = enqueue_command(&cmd);
+    // Must be static: the task manager reads it later, when the command comes back round to it
+    static input_update_data_t perovskite_start_inputs = {
+        .input_update_bitmask = INPUT_UPDATE_BIT(PEROVSKITE_PROGRESS_UPDATE) | INPUT_UPDATE_BIT(LAST_PEROVSKITE_TICK_UPDATE),
+    };
+    perovskite_start_inputs.new_values.perovskite_sweep_in_progress = true;
+    perovskite_start_inputs.new_values.last_perovskite_tick = input->last_transition_tick;
+
+    command_t update = get_state_input_update_command(&perovskite_start_inputs);
+    status_t status = enqueue_command(&update);
     if (status != SUCCESS) {
+        // perovskite_capture_next_state gives up after PEROVSKITE_START_TIMEOUT_MS, and IDLE then tries again
+        warning("states: failed to enqueue perovskite start update (status %d)\n", status);
+    }
+
+    command_t cmd = get_perovskite_sweep_command();
+    status = enqueue_command(&cmd);
+    if (status != SUCCESS) {
+        // The attempt still counts: the state ends at PEROVSKITE_CAPTURE_TIMEOUT_MS, then waits for the next sweep
         warning("states: failed to enqueue perovskite sweep command (status %d)\n", status);
     }
 }

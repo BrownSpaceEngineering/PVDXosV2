@@ -42,24 +42,25 @@ static input_update_data_t pass_exit_inputs;
  * uplink) is done.
  */
 
-// Queues a put of a file, if it's in MRAM
-static void uplink_queue_put(cfdp_file_t file, uint8_t index, radio_stream_t stream) {
+// Queues a put of a file, if it's in MRAM. Returns false if there's no such file
+static bool uplink_queue_put(cfdp_file_t file, uint8_t index, radio_stream_t stream) {
     cfdp_put_t put = {.file = (uint8_t)file, .index = index, .stream = (uint8_t)stream};
     mram_region_t region;
     uint32_t offset;
     uint32_t size;
     if (cfdp_find_file(&put, &region, &offset, &size) != SUCCESS) {
         info("uplink: no file %u (index %u) in MRAM to send\n", file, index);
-        return;
+        return false;
     }
 
     command_t cmd = get_cfdp_put_command(file, index, stream);
     status_t status = enqueue_command(&cmd);
     if (status != SUCCESS) {
         warning("uplink: failed to queue put of file %u (status %d)\n", file, status);
-        return;
+        return true; // There is a file: only this request was lost
     }
     info("uplink: queued put of file %u (index %u), %lu bytes\n", file, index, size);
+    return true;
 }
 
 static void uplink_send_photo(int32_t photo_count) {
@@ -71,7 +72,11 @@ static void uplink_send_photo(int32_t photo_count) {
     if (photo_count > 1) {
         warning("uplink: asked to send %ld pictures, but only the last one is kept\n", photo_count);
     }
-    uplink_queue_put(CFDP_FILE_IMAGE, 0, RADIO_STREAM_IMAGE);
+    if (!uplink_queue_put(CFDP_FILE_IMAGE, 0, RADIO_STREAM_IMAGE)) {
+        // A capture that failed partway leaves no image but still counts as taken, and then nothing would ever be
+        // delivered to clear photo_taken_for_downlink: no picture would be taken again until a reboot
+        cfdp_clear_downlink_input(CFDP_FILE_IMAGE);
+    }
 }
 
 // Sends every sweep in MRAM, oldest first, one CFDP transaction (put) each. The CFDP task runs them one after another;
@@ -81,6 +86,7 @@ static void uplink_send_iv_curve(void) {
     const uint8_t count = perovskite_sweep_slots_oldest_first(slots);
     if (count == 0) {
         info("uplink: no IV curve in MRAM to send\n");
+        cfdp_clear_downlink_input(CFDP_FILE_PEROVSKITE);
         return;
     }
     info("uplink: sending %u IV curves\n", count);

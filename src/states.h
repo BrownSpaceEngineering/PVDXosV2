@@ -49,6 +49,14 @@ typedef enum {
 #define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
 #define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
 #define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
+// How often to take a perovskite sweep, counted from the start of the last attempt, whether or not it worked: a failed
+// sweep waits for the next one instead of retrying. Sweeps go to a ring buffer in MRAM (the PEROVSKITE_SLOT_COUNT newest)
+// In seconds: pdMS_TO_TICKS() multiplies by configTICK_RATE_HZ in 32 bits, so anything over about 71 minutes in ms wraps
+// silently. Convert these with STATE_S_TO_TICKS() instead
+#define PEROVSKITE_SUNLIGHT_INTERVAL_S (60u * 60u)     // 1 hour in sunlight
+#define PEROVSKITE_ECLIPSE_INTERVAL_S (60u * 60u * 4u) // 4 hours in darkness
+#define STATE_S_TO_TICKS(s) ((TickType_t)(s) * (TickType_t)configTICK_RATE_HZ)
+#define PEROVSKITE_START_TIMEOUT_MS 10000 // Give up if perovskite_capture_on_enter's input update hasn't arrived by then
 // Give up on a picture whose display/camera/display-off sequence hasn't finished (a command was lost, say). Covers
 // display setup plus every camera attempt (CAMERA_TASK_CAPTURE_ATTEMPTS) with a wide margin
 #define PICTURE_CAPTURE_TIMEOUT_MS 60000
@@ -62,7 +70,12 @@ typedef struct { // preliminary contents; still under discussion
     bool photo_taken_for_downlink;
     bool adcs_pointing;     // ?
     bool adcs_sensor_fault; // ?
+    // A sweep is saved in MRAM that hasn't been downlinked yet. Only reported (telemetry): sweeps are taken on a schedule
+    // (PEROVSKITE_*_INTERVAL_S) whether or not earlier ones have been sent
     bool perovskite_data_ready_for_downlink;
+    // Set by perovskite_capture_on_enter, cleared by the perovskite task once the sweep has finished (saved or not)
+    bool perovskite_sweep_in_progress;
+    TickType_t last_perovskite_tick; // exception: set by perovskite_capture_on_enter through LAST_PEROVSKITE_TICK_UPDATE
     // Filled in by the task manager itself; never sent as an input update
     TickType_t current_tick;
     uint32_t current_utc; // Unix time, valid if utc_valid (see utc_get())
@@ -102,6 +115,8 @@ typedef enum { // preliminary contents; still under discussion
     OVERRIDE_TAKE_PHOTO_UPDATE, // override_take_photo and override_photo_time
     POWER_STATE_OVERRIDE_UPDATE,
     LAST_POWER_OVERRIDE_TICK_UPDATE, /** TODO: needs to be updated by whatever sets power override state */
+    PEROVSKITE_PROGRESS_UPDATE,
+    LAST_PEROVSKITE_TICK_UPDATE, // sent by perovskite_capture_on_enter
     NUM_INPUT_UPDATE_OPTIONS
 } input_update_t;
 

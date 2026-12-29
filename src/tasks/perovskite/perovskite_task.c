@@ -64,6 +64,11 @@ void perovskite_set_step_count(uint32_t requested) {
 static input_update_data_t perovskite_inputs = {
     .input_update_bitmask = INPUT_UPDATE_BIT(PEROVSKITE_READY_DOWNLINK_UPDATE),
 };
+// Sent after every sweep, saved or not, so that STATE_PEROVSKITE_CAPTURE ends (static for the same reason)
+static input_update_data_t perovskite_done_inputs = {
+    .input_update_bitmask = INPUT_UPDATE_BIT(PEROVSKITE_PROGRESS_UPDATE),
+    .new_values = {.perovskite_sweep_in_progress = false},
+};
 
 /* ---------- TASK LIFECYCLE ---------- */
 
@@ -464,8 +469,7 @@ static status_t perovskite_run_sweep(void) {
  * TODO: downlink perovskite data. telemetry.h has no perovskite fields yet, and a sweep (about 2 KB) doesn't fit in the
  * 512-byte downlink packet, so this needs its own packet format split over several packets (read back with
  * perovskite_load_sweep()). Sweeps from before a reboot also need sending, so track which sequence numbers
- * have been sent. Once everything is sent, set perovskite_data_ready_for_downlink back to false, which is what allows
- * the next sweep.
+ * have been sent. (Sweeps are taken on a schedule, PEROVSKITE_*_INTERVAL_S in states.h, whether or not they've been sent.)
  */
 static void perovskite_send_telemetry(const perovskite_sweep_t *p_sweep) {
     (void)p_sweep;
@@ -549,6 +553,14 @@ void exec_command_perovskite(command_t *const p_cmd) {
             }
             p_cmd->result = perovskite_capture();
             perovskite_log_stack_usage();
+            // Whatever the result: a failed sweep isn't retried, the state machine waits for the next one. Not sent
+            // when stopped (ERROR_TASK_DISABLED), since the state machine has already left the state
+            if (p_cmd->result != ERROR_TASK_DISABLED) {
+                command_t cmd_done = get_state_input_update_command(&perovskite_done_inputs);
+                if (enqueue_command(&cmd_done) != SUCCESS) {
+                    warning("perovskite: Failed to enqueue sweep finished update; the state ends at its timeout\n");
+                }
+            }
             break;
         default:
             warning("perovskite: Unsupported operation %d\n", p_cmd->operation);

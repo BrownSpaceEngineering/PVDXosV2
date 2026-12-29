@@ -21,7 +21,7 @@
  * so its slot keeps the sweep it already had. A record of another size (from firmware with another perovskite_sweep_t)
  * reads as an empty slot and is overwritten in turn.
  */
-#define PEROVSKITE_SLOT_COUNT 8U            // Newest sweeps kept in MRAM
+#define PEROVSKITE_SLOT_COUNT 12U           // Newest sweeps kept in MRAM: as many slots as MRAM_PEROVSKITE_SIZE holds
 #define PEROVSKITE_SLOT_SIZE 0xA00U         // Room for one record holding a perovskite_sweep_t
 #define PEROVSKITE_SAMPLE_INVALID INT16_MIN // Step whose measurement failed; the INA226 never reports this value
 
