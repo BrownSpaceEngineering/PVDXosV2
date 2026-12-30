@@ -50,6 +50,7 @@ void test_cfdp(void);
 void test_uslp(void);
 void test_telemetry_downlink(void);
 void test_telemetry_setters(void);
+void test_error_log(void);
 void test_uplink_parse(void);
 void test_float(void);
     #ifdef TEST_MRAM
@@ -85,6 +86,7 @@ void tests_run(void) {
     #ifdef TEST_TELEMETRY
     test_telemetry_downlink();
     test_telemetry_setters();
+    test_error_log();
     #endif
     #ifdef TEST_UPLINK
     test_uplink_parse();
@@ -974,7 +976,10 @@ void test_telemetry_downlink(void) {
     downlink.adcs.gyro_map[2] = -1;
     downlink.command_timestamps[15] = 0xCAFEBABE;
     downlink.mram.status = 0x39;
-    downlink.os_errors.error_timestamps[7] = 0x11223344;
+    downlink.os_errors.codes[0] = 0x8312002A;
+    downlink.os_errors.times[ERROR_LOG_LENGTH - 1] = 0x11223344;
+    downlink.os_errors.counts[ERROR_LOG_LENGTH - 1] = 0xABCD;
+    downlink.os_errors.total = 0x55667788;
 
     // The expected bytes below were generated with Python's struct module, independently of telemetry.c.
     // Each assert costs RAM in the test image, so rather than comparing every byte, these check one section
@@ -1006,7 +1011,7 @@ void test_telemetry_downlink(void) {
                                       0x00, 0x00};                        // reserved
 
     test_log("telemetry downlink serialize test:\n");
-    memset(buf, 0xEE, sizeof(buf)); // nonzero, so we can tell the spare bytes were zeroed
+    memset(buf, 0xEE, sizeof(buf)); // nonzero, so we can tell nothing was written past the downlink
     err = telemetry_downlink_serialize(&downlink, buf, sizeof(buf));
     PVDX_ASSERT_MSG(!err, "downlink serialize\n");
     PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 492, "downlink is a 512-byte packet minus its 20 bytes of SPP headers\n");
@@ -1021,18 +1026,15 @@ void test_telemetry_downlink(void) {
     PVDX_ASSERT_MSG(memcmp(&buf[331], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
     // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
     PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 234 && TEL_DOWNLINK_OFF_COMMANDS == 347 && TEL_DOWNLINK_OFF_MRAM == 411 &&
-                        TEL_DOWNLINK_OFF_OS_ERRORS == 448 && TEL_DOWNLINK_USED_SIZE == 488,
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 448 && TEL_DOWNLINK_USED_SIZE == 492,
                     "downlink layout table\n");
     PVDX_ASSERT_MSG(buf[407] == 0xCA && buf[408] == 0xFE && buf[409] == 0xBA && buf[410] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
     PVDX_ASSERT_MSG(buf[411] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[484] == 0x11 && buf[485] == 0x22 && buf[486] == 0x33 && buf[487] == 0x44, "downlink last os error timestamp\n");
-
-    bool spare_zeroed = true;
-    for (size_t i = 488; i < TELEMETRY_DOWNLINK_SIZE; i++) {
-        spare_zeroed = spare_zeroed && buf[i] == 0;
-    }
-    PVDX_ASSERT_MSG(spare_zeroed, "downlink spare bytes zeroed\n");
+    PVDX_ASSERT_MSG(buf[448] == 0x83 && buf[449] == 0x12 && buf[450] == 0x00 && buf[451] == 0x2A, "downlink newest os error code\n");
+    PVDX_ASSERT_MSG(buf[476] == 0x11 && buf[477] == 0x22 && buf[478] == 0x33 && buf[479] == 0x44, "downlink last os error time\n");
+    PVDX_ASSERT_MSG(buf[486] == 0xAB && buf[487] == 0xCD, "downlink last os error count (uint16)\n");
+    PVDX_ASSERT_MSG(buf[488] == 0x55 && buf[489] == 0x66 && buf[490] == 0x77 && buf[491] == 0x88, "downlink os error total\n");
     PVDX_ASSERT_MSG(buf[TELEMETRY_DOWNLINK_SIZE] == 0xEE && buf[sizeof(buf) - 1] == 0xEE, "nothing written past the downlink\n");
 
     test_log("telemetry downlink rejection tests:\n");
@@ -1280,6 +1282,54 @@ void test_telemetry_setters(void) {
                         (magnetometer_okay ? (buf[TEL_OFF_MAG_REGISTERS + 1] & 0x8F) == 0x8F
                                            : buf[TEL_OFF_MAG_REGISTERS + 1] == 0),
                     "magnetometer check publishes REVID and BIST\n");
+}
+
+// Code packing, counting, eviction, boot aging, and the log reaching telemetry_collect(). Clears the live log
+void test_error_log(void) {
+    test_log("----- testing error log -----\n");
+
+    const uint32_t code = ERROR_CODE(ERROR_LEVEL_FATAL, ERROR_I2C_FAILED);
+    const uint32_t code_line = __LINE__ - 1;
+    PVDX_ASSERT_MSG(code >> 31 == ERROR_LEVEL_FATAL, "error code level\n");
+    PVDX_ASSERT_MSG(((code >> 24) & 0x7F) == ERROR_I2C_FAILED, "error code detail\n");
+    PVDX_ASSERT_MSG(((code >> 16) & 0xFF) != ERROR_FILE_ID_UNKNOWN, "error code file ID\n");
+    PVDX_ASSERT_MSG((code & 0xFFFF) == code_line, "error code line\n");
+
+    const uint32_t warnings[] = {0x00FE0001, 0x00FE0002, 0x00FE0003, 0x00FE0004};
+    const uint32_t fatal_code = 0x80FE0005;
+    error_log_t log;
+
+    error_log_clear();
+    error_log_record(warnings[0]);
+    error_log_record(warnings[1]);
+    error_log_record(warnings[0]);
+    error_log_snapshot(&log);
+    PVDX_ASSERT_MSG(log.codes[0] == warnings[0] && log.counts[0] == 2 && log.codes[1] == warnings[1] && log.counts[1] == 1,
+                    "error log counts repeats and moves them to the front\n");
+    PVDX_ASSERT_MSG(log.total == 3 && log.codes[2] == 0, "error log total, and empty entries are zero\n");
+
+    error_log_record(fatal_code);
+    for (size_t i = 0; i < ERROR_LOG_LENGTH; i++) {
+        error_log_record(warnings[i]);
+    }
+    error_log_snapshot(&log);
+    PVDX_ASSERT_MSG(log.codes[0] == warnings[3] && log.codes[ERROR_LOG_LENGTH - 1] == fatal_code, "error log evicts warnings before fatals\n");
+
+    error_log_init(); // as at the next boot
+    error_log_record(warnings[3]);
+    error_log_snapshot(&log);
+    PVDX_ASSERT_MSG(log.codes[0] == warnings[3] && log.times[0] >> ERROR_BOOTS_AGO_SHIFT == 0 && log.counts[0] == 1,
+                    "error log starts a new entry for a code seen last boot\n");
+    PVDX_ASSERT_MSG(log.codes[1] == warnings[3] && log.times[1] >> ERROR_BOOTS_AGO_SHIFT == 1, "error log ages entries at boot\n");
+    PVDX_ASSERT_MSG(log.codes[ERROR_LOG_LENGTH - 1] == fatal_code, "error log keeps last boot's fatal\n");
+
+    const uint32_t warning_line = __LINE__ + 1;
+    warning_detail(ERROR_BAD_ARGS, "error log test warning (expected)\n");
+    static tel_downlink_t downlink;
+    telemetry_collect(&downlink);
+    const uint32_t newest = downlink.os_errors.codes[0];
+    PVDX_ASSERT_MSG(newest >> 31 == ERROR_LEVEL_WARNING && ((newest >> 24) & 0x7F) == ERROR_BAD_ARGS && (newest & 0xFFFF) == warning_line,
+                    "warning_detail() reaches telemetry\n");
 }
 
 void test_uplink_parse(void) {

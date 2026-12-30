@@ -2,6 +2,7 @@
 #define LOGGING_H
 
 #include "SEGGER_RTT.h"
+#include "error_log.h"
 #include "globals.h"
 
 #define LOGGING_RTT_OUTPUT_CHANNEL 1
@@ -28,12 +29,13 @@ DEBUG: Detailed information about the system for debugging (e.g. length of array
 
 #if defined(DEVBUILD)
     /* Devbuild should include filenames and line numbers */
-    #define fatal(msg, ...) fatal_impl(RTT_CTRL_TEXT_BRIGHT_RED "[FATAL|%s:%d]: " msg RTT_CTRL_RESET, __FILENAME__, __LINE__, ##__VA_ARGS__)
+    #define fatal_print(msg, ...)                                                                                                          \
+        fatal_impl(RTT_CTRL_TEXT_BRIGHT_RED "[FATAL|%s:%d]: " msg RTT_CTRL_RESET, __FILENAME__, __LINE__, ##__VA_ARGS__)
     #ifndef PLANT_SIM
-        #define warning(msg, ...)                                                                                                          \
+        #define warning_print(msg, ...)                                                                                                    \
             warning_impl(RTT_CTRL_TEXT_BRIGHT_RED "[WARNING|%s:%d]: " msg RTT_CTRL_RESET, __FILENAME__, __LINE__, ##__VA_ARGS__)
     #else
-        #define warning(msg, ...)
+        #define warning_print(msg, ...)
     #endif
     #define event(msg, ...)                                                                                                                \
         event_impl(RTT_CTRL_TEXT_BRIGHT_WHITE "[EVENT|%s:%d]: " msg RTT_CTRL_RESET, __FILENAME__, __LINE__, ##__VA_ARGS__)
@@ -53,13 +55,27 @@ DEBUG: Detailed information about the system for debugging (e.g. length of array
     #endif
 #else
     /* Other build types (such as release or unittest) don't need filenames or line numbers */
-    #define fatal(msg, ...) fatal_no_log_impl()
-    #define warning(msg, ...)
+    #define fatal_print(msg, ...) fatal_no_log_impl()
+    #define warning_print(msg, ...)
     #define event(msg, ...)
     #define info(msg, ...)
     #define debug(msg, ...)
     #define test_log(msg, ...)
 #endif
+
+// Every build type records warnings and fatals in the error log (error_log.h); detail is the status_t behind it, or 0
+#define fatal_detail(detail, msg, ...)                                                                                                     \
+    do {                                                                                                                                   \
+        error_log_record(ERROR_CODE(ERROR_LEVEL_FATAL, detail));                                                                           \
+        fatal_print(msg, ##__VA_ARGS__);                                                                                                   \
+    } while (0)
+#define warning_detail(detail, msg, ...)                                                                                                   \
+    do {                                                                                                                                   \
+        error_log_record(ERROR_CODE(ERROR_LEVEL_WARNING, detail));                                                                         \
+        warning_print(msg, ##__VA_ARGS__);                                                                                                 \
+    } while (0)
+#define fatal(msg, ...) fatal_detail(0, msg, ##__VA_ARGS__)
+#define warning(msg, ...) warning_detail(0, msg, ##__VA_ARGS__)
 
 void fatal_impl(const char *string, ...);
 void fatal_no_log_impl(void);
@@ -73,15 +89,16 @@ log_level_t get_log_level();
 
 #define fatal_on_error(status, msg)                                                                                                        \
     do {                                                                                                                                   \
-        if (status != SUCCESS) {                                                                                                           \
-            fatal(msg);                                                                                                                    \
+        status_t s = status;                                                                                                               \
+        if (s != SUCCESS) {                                                                                                                \
+            fatal_detail(s, msg);                                                                                                          \
         }                                                                                                                                  \
     } while (0)
 #define ret_err_status(status, msg)                                                                                                        \
     do {                                                                                                                                   \
         status_t s = status;                                                                                                               \
         if (s != SUCCESS) {                                                                                                                \
-            warning(msg);                                                                                                                  \
+            warning_detail(s, msg);                                                                                                        \
             return s;                                                                                                                      \
         }                                                                                                                                  \
     } while (0)

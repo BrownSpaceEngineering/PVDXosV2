@@ -158,6 +158,15 @@ configuration, for example `clang-format -i path/to/file.c`.
   into the application.
 - Keep hardware diagnostics on the existing logging/SEGGER RTT path and use
   the project's `fatal`, `warning`, `info`, `debug`, and assertion helpers.
+- Every build type (release included) records each `warning`/`fatal` in the
+  error log (`src/misc/errors/error_log.h`): the 4 most recently seen call
+  sites with counts, in backup RAM so it survives resets (fatals included)
+  but not power loss, which telemetry downlinks. `main()` calls
+  `error_log_init()` first, which ages the entries a boot. A code is level,
+  `status_t` detail (passed by `ret_err_status`/`fatal_on_error`, or
+  `warning_detail`/`fatal_detail`), file ID and line; `scripts/file_ids.py` numbers src's `.c` files for
+  `build_rules.mk`, and `scripts/decode_os_error.py`, run at the flown
+  commit, decodes codes. Call sites need no changes.
 - Follow `.clang-format`: Google-derived style, four-space indentation, no
   tabs, right-aligned pointer declarators (`int *p`), and a 140-column limit.
 - Linker scripts and flash/MRAM offsets are part of the redundancy protocol.
