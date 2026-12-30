@@ -93,6 +93,32 @@ ifeq ($(WIPE_BURN_RECORD),1)
     BUILD_TAGS += wipe_burn_record
 endif
 
+# `make dev FAULT_GYRO=<n>` (or `test`; also FAULT_MAGNETOMETER, FAULT_MRAM, FAULT_CAMERA, any subset) makes that
+# driver misbehave at random on about 1 in n of its bus operations, for flatsat-hil's hil/tests/test_driver_faults.py.
+# FAULT_SEED=<n> fixes the random seed; FAULT_MRAM_CHIP=<1-3> faults only that MRAM chip. Never in a release build.
+# See misc/fault_inject/fault_inject.h.
+FAULT_DRIVERS := $(strip $(foreach d,GYRO MAGNETOMETER MRAM CAMERA,$(if $(FAULT_$(d)),$(d))))
+ifneq ($(FAULT_DRIVERS),)
+    ifneq ($(filter release,$(MAKECMDGOALS)),)
+        $(error $(addprefix FAULT_,$(FAULT_DRIVERS)) can't be used for a release build)
+    endif
+    $(foreach d,$(FAULT_DRIVERS),$(if $(shell [ "$(FAULT_$(d))" -ge 1 ] 2>/dev/null && echo ok),,\
+        $(error FAULT_$(d) must be a whole number of at least 1 (1 in n operations misbehaves))))
+    CFLAGS += $(foreach d,$(FAULT_DRIVERS),-DFAULT_$(d)=$(FAULT_$(d))u)
+    BUILD_TAGS += $(foreach d,$(FAULT_DRIVERS),fault_$(d)_$(FAULT_$(d)))
+    ifneq ($(FAULT_SEED),)
+        CFLAGS += -DFAULT_SEED=$(FAULT_SEED)u
+        BUILD_TAGS += fault_seed_$(FAULT_SEED)
+    endif
+    ifneq ($(FAULT_MRAM_CHIP),)
+        ifeq ($(filter 1 2 3,$(FAULT_MRAM_CHIP)),)
+            $(error FAULT_MRAM_CHIP must be 1, 2 or 3)
+        endif
+        CFLAGS += -DFAULT_MRAM_CHIP=$(FAULT_MRAM_CHIP)u
+        BUILD_TAGS += fault_mram_chip_$(FAULT_MRAM_CHIP)
+    endif
+endif
+
 # Map src/foo/bar.c -> build/foo/bar.o so artifacts don't clutter src
 export OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
@@ -263,6 +289,7 @@ dev:
 	$(if $(filter beacon_1min,$(BUILD_TAGS)),echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- " &&,) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
 	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- " &&,) \
+	$(if $(FAULT_DRIVERS),echo " ---  DRIVER FAULTS INJECTED: $(foreach d,$(FAULT_DRIVERS),FAULT_$(d)=$(FAULT_$(d)))  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 release: clean #Might as well clean before compiling the release build
@@ -287,7 +314,8 @@ test:
 	&& echo " ---   Finished Building PVDXos   --- " \
 	&& echo " --- THIS IS THE UNIT TEST BUILD! --- " \
 	$(if $(filter beacon_1min,$(BUILD_TAGS)),&& echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- ",) \
-	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",)
+	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",) \
+	$(if $(FAULT_DRIVERS),&& echo " ---  DRIVER FAULTS INJECTED: $(foreach d,$(FAULT_DRIVERS),FAULT_$(d)=$(FAULT_$(d)))  --- ",)
 
 # Clean target
 clean:

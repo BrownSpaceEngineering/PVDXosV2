@@ -24,6 +24,7 @@
 #include "cosmic_monkey_task.h"
 #include "display_driver.h" // RST_LOW()
 #include "drivers/rtc/rtc_driver.h"
+#include "fault_inject.h"
 #include "globals.h"
 #include "logging.h"
 #include "mram_map.h"
@@ -236,6 +237,9 @@ void pvdx_main(void) {
     info("[+] Build Time: %s\n", BUILD_TIME);
     info("[+] Built from branch: %s\n", GIT_BRANCH_NAME);
     info("[+] Built from commit: %s\n", GIT_COMMIT_HASH);
+#ifdef FAULT_INJECT
+    fault_inject_init(); // Before anything that uses a faulted driver: MRAM init is next
+#endif
 
     // Initialize the mutex for the I2C bus shared by Arducam, fuel gauges, and PMB before the burn sequence (which
     // reads the fuel gauges) and the startup checks/tests

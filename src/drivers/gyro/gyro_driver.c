@@ -48,6 +48,7 @@
 #include <string.h>
 
 #include "checks/device_checks.h"
+#include "fault_inject.h"
 #include "globals.h"
 #include "os_delay.h"
 
@@ -167,6 +168,17 @@ static status_t gyro_spi_request(uint64_t request, uint64_t *const p_response) {
     if (response != (int32_t)gyro_xfer.size) {
         return ERROR_SPI_TRANSFER_FAILED;
     }
+
+#ifdef FAULT_GYRO
+    static uint8_t previous_rx[SCH16T_FRAME_SIZE_BYTES]; // For a STUCK frame: the last one the sensor really sent
+    uint8_t real_rx[SCH16T_FRAME_SIZE_BYTES];
+    memcpy(real_rx, spi_rx_buffer, sizeof(real_rx));
+    const fault_kind_t fault = fault_inject("gyro", FAULT_GYRO, FAULT_READ_KINDS, spi_rx_buffer, sizeof(spi_rx_buffer), previous_rx);
+    memcpy(previous_rx, real_rx, sizeof(previous_rx));
+    if (fault == FAULT_FAIL) {
+        return ERROR_SPI_TRANSFER_FAILED;
+    }
+#endif
 
     if (p_response != NULL) {
         uint64_t received = 0;

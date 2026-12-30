@@ -26,6 +26,7 @@
  */
 
 #include "checks/device_checks.h"
+#include "fault_inject.h"
 #include "globals.h"
 
 #include "magnetometer_driver.h"
@@ -149,6 +150,18 @@ status_t rm3100_read_reg(int32_t *p_bytes_read, uint8_t addr, uint8_t *read_buf,
         return ERROR_READ_FAILED;
     }
 
+#ifdef FAULT_MAGNETOMETER
+    static uint8_t previous_rx[RM3100_SPI_MAX - 1]; // For a STUCK read: the last data the sensor really sent
+    uint8_t real_rx[RM3100_SPI_MAX - 1];
+    memcpy(real_rx, &rx[1], size);
+    const fault_kind_t fault = fault_inject("magnetometer", FAULT_MAGNETOMETER, FAULT_READ_KINDS, &rx[1], size, previous_rx);
+    memcpy(previous_rx, real_rx, size);
+    if (fault == FAULT_FAIL) {
+        warning("magnetometer: SPI read failed (addr=0x%02x, injected)\n", addr);
+        return ERROR_READ_FAILED;
+    }
+#endif
+
     memcpy(read_buf, &rx[1], size); // drop the leading STATUS byte
 
     if (p_bytes_read != NULL) {
@@ -174,6 +187,20 @@ status_t rm3100_write_reg(int32_t *p_bytes_written, uint8_t addr, uint8_t *data,
         }
         return SUCCESS;
     }
+
+#ifdef FAULT_MAGNETOMETER
+    const fault_kind_t fault = fault_inject("magnetometer", FAULT_MAGNETOMETER, FAULT_WRITE_KINDS, NULL, 0, NULL);
+    if (fault == FAULT_FAIL) {
+        warning("magnetometer: SPI write failed (addr=0x%02x, injected)\n", addr);
+        return ERROR_WRITE_FAILED;
+    }
+    if (fault == FAULT_DROP) { // Reported written, never sent
+        if (p_bytes_written != NULL) {
+            *p_bytes_written = size;
+        }
+        return SUCCESS;
+    }
+#endif
 
     uint8_t tx[RM3100_SPI_MAX] = {0};
     uint8_t rx[RM3100_SPI_MAX] = {0};

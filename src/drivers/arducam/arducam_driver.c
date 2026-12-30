@@ -12,6 +12,7 @@
 #include "arducam_registers.h"
 #include "camera_task.h" // camera_stop_requested()
 #include "checks/device_checks.h"
+#include "fault_inject.h"
 #include "jpeg_restart.h"
 #include "mram_map.h"
 #include "mutexes.h"
@@ -170,6 +171,18 @@ uint32_t arducam_i2c_write(uint8_t addr, uint8_t *data, uint16_t size) {
     memcpy(writeBuf + 1, data, size);
     int32_t rv;
     lock_mutex(i2c_sensors_bus_mutex);
+#ifdef FAULT_CAMERA
+    // Decided with the bus held, so a stall holds it as a slow sensor would
+    const fault_kind_t fault = fault_inject("camera i2c write", FAULT_CAMERA, FAULT_WRITE_KINDS, NULL, 0, NULL);
+    if (fault == FAULT_FAIL || fault == FAULT_DROP) {
+        unlock_mutex(i2c_sensors_bus_mutex);
+        if (fault == FAULT_FAIL) {
+            warning("Error in Arducam Write\n");
+            return (uint32_t)-1;
+        }
+        return (uint32_t)(size + 1); // Reported written, never sent
+    }
+#endif
     // The slave address is per descriptor, and the other drivers on this bus change it
     i2c_m_sync_set_slaveaddr(&I2C_SENSORS, ARDUCAM_ADDR >> 1, I2C_M_SEVEN);
     rv = io_write(arducam_i2c_io, writeBuf, size + 1);
@@ -209,6 +222,14 @@ uint32_t arducam_i2c_read(uint8_t addr, uint8_t *readBuf, uint16_t size) {
     if ((rv = io_read(arducam_i2c_io, readBuf, size)) < 0) {
         warning("Error in Arducam Read\n");
     }
+#ifdef FAULT_CAMERA
+    static const uint32_t i2c_read_kinds =
+        FAULT_BIT(FAULT_FAIL) | FAULT_BIT(FAULT_FLIP) | FAULT_BIT(FAULT_ZEROS) | FAULT_BIT(FAULT_ONES) | FAULT_BIT(FAULT_DELAY);
+    if (rv >= 0 && fault_inject("camera i2c read", FAULT_CAMERA, i2c_read_kinds, readBuf, size, NULL) == FAULT_FAIL) {
+        warning("Error in Arducam Read\n");
+        rv = -1;
+    }
+#endif
     unlock_mutex(i2c_sensors_bus_mutex);
     return rv;
 }
@@ -217,6 +238,12 @@ int32_t arducam_spi_write(uint8_t addr, uint8_t data) {
     if (device_disabled(CAMERA_ID)) {
         return 0;
     }
+#ifdef FAULT_CAMERA
+    static const uint32_t spi_write_kinds = FAULT_BIT(FAULT_DROP) | FAULT_BIT(FAULT_DELAY);
+    if (fault_inject("camera spi write", FAULT_CAMERA, spi_write_kinds, NULL, 0, NULL) == FAULT_DROP) {
+        return 2; // Reported written, never sent
+    }
+#endif
     gpio_set_pin_level(CAMERA_CS, 0);
 
     uint8_t value[2] = {addr | 0x80, data};  // Set MSB high for write operation
@@ -239,6 +266,11 @@ uint8_t arducam_spi_read(uint8_t addr) {
     io_read(arducam_spi_io, &rx_data, 1);
 
     gpio_set_pin_level(CAMERA_CS, 1);
+#ifdef FAULT_CAMERA
+    // No FAIL: this read can't report one. Wrong values reach the capture-done poll and the FIFO length
+    static const uint32_t spi_read_kinds = FAULT_BIT(FAULT_FLIP) | FAULT_BIT(FAULT_ZEROS) | FAULT_BIT(FAULT_ONES) | FAULT_BIT(FAULT_DELAY);
+    (void)fault_inject("camera spi read", FAULT_CAMERA, spi_read_kinds, &rx_data, 1, NULL);
+#endif
     return rx_data;
 }
 
@@ -382,6 +414,12 @@ static size_t fifo_read(void *ctx, uint8_t *buf, size_t cap) {
         spi_m_sync_transfer(&SPI_CAMERA, &ardu_xfer);
         p_reader->remaining -= n;
         watchdog_checkin(p_camera_task);
+#ifdef FAULT_CAMERA
+        static const uint32_t fifo_kinds = FAULT_BIT(FAULT_FLIP) | FAULT_BIT(FAULT_ZEROS) | FAULT_BIT(FAULT_SHORT) | FAULT_BIT(FAULT_DELAY);
+        if (fault_inject("camera fifo", FAULT_CAMERA, fifo_kinds, buf, n, NULL) == FAULT_SHORT) {
+            p_reader->remaining = 0; // The image ends here, as if the FIFO ran dry
+        }
+#endif
     }
     return n;
 }

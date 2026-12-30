@@ -111,7 +111,17 @@ the flat sat's hardware differences, such as the PVD DAC divider in
 `release`, not `test` or `NO_MRAM`) builds the pre-flight wipe: right after
 MRAM init it zeroes the burn record region (`MRAM_REGION_BURN_RECORD`: burn
 and reflash records) on all three MRAM chips with `mram_region_erase()`, logs
-each chip's result, and idles forever without starting the OS. The burn
+each chip's result, and idles forever without starting the OS. Driver fault
+injection (`make dev` or `make test` only; `src/Makefile` refuses it for
+`release`, and `src/misc/fault_inject/fault_inject.h` refuses it without
+`DEVBUILD`): `FAULT_GYRO=<n>`, `FAULT_MAGNETOMETER=<n>`, `FAULT_MRAM=<n>` and
+`FAULT_CAMERA=<n>` (any subset) make that driver misbehave on about 1 in n of
+its bus operations, picked at random each time (failed transfer, flipped bit,
+stuck or all-0/all-1 read, a 1-100 ms stall, dropped write, truncated camera
+image) and logged as a `fault_inject:` warning; `FAULT_SEED=<n>` fixes the
+seed and `FAULT_MRAM_CHIP=<1-3>` faults one MRAM chip only. The bootloader is
+never built with them. flatsat-hil's `hil/tests/test_driver_faults.py` runs
+against such a build. The burn
 sequence (`src/burn/burn.c`: first attempt after 30 min with every pack that
 reads above 20%, or after 4 h; then hourly until 4 attempts of 15 s; ADCS
 starts after the last; one more 15 s burn at 30 h, from the task manager)

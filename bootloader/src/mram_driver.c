@@ -22,6 +22,10 @@ _|"""""|_|"""""|_|"""""|_|"""""|
 
 #include "peripheral_clk_config.h" // CONF_GCLK_SERCOM0_CORE_FREQUENCY
 #include "watchdog_driver.h"
+#ifdef FAULT_MRAM // PVDXos dev and test builds only (src/Makefile): the bootloader never defines it
+#include <string.h>
+#include "fault_inject.h"
+#endif
 
 // SPI clock for all three chips. Set here rather than in ASF so the bootloader and PVDXos agree: their generated
 // configs differ (PVDXos's ASF/config/hpl_sercom_config.h has SERCOM0 at 50 kHz).
@@ -194,6 +198,19 @@ static bool write_status(uint8_t mram, uint8_t value) {
     return success && mram_operation_okay(mram);
 }
 
+#ifdef FAULT_MRAM
+static const char *const fault_chip_names[] = {"", "mram1", "mram2", "mram3"};
+
+// Whether injected faults apply to this chip (FAULT_MRAM_CHIP: only that one)
+static bool fault_chip(uint8_t mram) {
+#ifdef FAULT_MRAM_CHIP
+    return mram == FAULT_MRAM_CHIP;
+#else
+    return mram >= 1u && mram <= 3u;
+#endif
+}
+#endif
+
 static bool read_bytes(uint8_t mram, uint32_t address, uint8_t *data, uint32_t size) {
     watchdog_pet();
     if (!mram_wait_ready(mram)) {
@@ -204,6 +221,12 @@ static bool read_bytes(uint8_t mram, uint32_t address, uint8_t *data, uint32_t s
     mram_select(mram);
     bool success = spi_write(cmd, 4) && spi_read(data, size);
     mram_deselect(mram);
+#ifdef FAULT_MRAM
+    if (success && fault_chip(mram)) {
+        static const uint32_t kinds = FAULT_BIT(FAULT_FAIL) | FAULT_BIT(FAULT_FLIP) | FAULT_BIT(FAULT_ZEROS) | FAULT_BIT(FAULT_DELAY);
+        success = fault_inject(fault_chip_names[mram], FAULT_MRAM, kinds, data, size, NULL) != FAULT_FAIL;
+    }
+#endif
 
     watchdog_pet();
     return success;
@@ -216,6 +239,30 @@ static bool write_bytes(uint8_t mram, uint32_t address, const uint8_t *data, uin
     if (!mram_wait_ready(mram) || !mram_clear_flags(mram) || !write_enable(mram)) {
         return false;
     }
+#ifdef FAULT_MRAM
+    if (fault_chip(mram)) {
+        // A FLIP goes into a copy (the caller's data is const and may be written to the other chips). Writes are at most
+        // one 256-byte page from the public functions; a longer one (test_mram) can't flip and stalls instead
+        static uint8_t flipped[256];
+        const bool copied = size <= sizeof(flipped);
+        if (copied) {
+            memcpy(flipped, data, size);
+        }
+        static const uint32_t kinds = FAULT_BIT(FAULT_FAIL) | FAULT_BIT(FAULT_FLIP) | FAULT_BIT(FAULT_DROP) | FAULT_BIT(FAULT_DELAY);
+        const fault_kind_t fault = fault_inject(fault_chip_names[mram], FAULT_MRAM, kinds, copied ? flipped : NULL, copied ? size : 0u, NULL);
+        if (fault == FAULT_FAIL) {
+            watchdog_pet();
+            return false;
+        }
+        if (fault == FAULT_DROP) { // Reported written; the chip keeps its old data
+            watchdog_pet();
+            return true;
+        }
+        if (fault == FAULT_FLIP) {
+            data = flipped;
+        }
+    }
+#endif
     mram_select(mram);
     bool success = spi_write(hdr, 4) && spi_write(data, size);
     mram_deselect(mram);
