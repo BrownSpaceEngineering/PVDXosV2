@@ -106,23 +106,23 @@ static void put_bool(tel_writer_t *w, bool value) {
     put_uint8(w, value ? TELEMETRY_TRUE : TELEMETRY_FALSE);
 }
 
-static void put_status(tel_writer_t *w, tel_device_status_t status) {
-    put_uint8(w, (uint8_t)status);
-}
-
 /* ---------- DOWNLINK ---------- */
 // Telemetry downlink cache - starts health as disabled before the devices check in
-static tel_downlink_t tel_cache = {.gyro.health = TEL_DEVICE_STATUS_DISABLED,
-                                   .camera.health = TEL_DEVICE_STATUS_DISABLED,
-                                   .display_health = TEL_DEVICE_STATUS_DISABLED,
-                                   .uhf_health = TEL_DEVICE_STATUS_DISABLED,
-                                   .sband.health = TEL_DEVICE_STATUS_DISABLED};
+static tel_downlink_t tel_cache = {.sensor_status.status = {[0 ... TEL_SENSOR_COUNT - 1] = TEL_DEVICE_STATUS_DISABLED}};
 
 static void serialize_boot(tel_writer_t *w, const tel_boot_data_t *boot) {
     put_uint8(w, boot->stage2_slot);
     put_uint8(w, boot->repair);
     put_uint64(w, boot->blocks_flagged);
     put_uint64(w, boot->blocks_unfixed);
+}
+
+static void serialize_sensor_status(tel_writer_t *w, const tel_sensor_status_t *sensors) {
+    uint8_t packed[TEL_SENSOR_STATUS_SIZE] = {0};
+    for (size_t i = 0; i < TEL_SENSOR_COUNT; i++) {
+        packed[i / 4] |= (uint8_t)(((uint8_t)sensors->status[i] & 0x03u) << (2 * (i % 4)));
+    }
+    put_bytes(w, packed, sizeof(packed));
 }
 
 static void serialize_magnetometer(tel_writer_t *w, const tel_magnetometer_data_t *mag) {
@@ -135,7 +135,6 @@ static void serialize_magnetometer(tel_writer_t *w, const tel_magnetometer_data_
 static void serialize_gyro(tel_writer_t *w, const tel_gyro_data_t *gyro) {
     put_int32s(w, gyro->raw_rate, TEL_ARRAY_LEN(gyro->raw_rate));
     put_floats(w, gyro->rate, TEL_ARRAY_LEN(gyro->rate));
-    put_status(w, gyro->health);
 }
 
 static void serialize_eps(tel_writer_t *w, const tel_eps_data_t *eps) {
@@ -215,6 +214,14 @@ void telemetry_update_boot_data(const tel_boot_data_t *boot) {
     taskEXIT_CRITICAL();
 }
 
+void telemetry_update_sensor_status(tel_sensor_t sensor, tel_device_status_t status) {
+    if (sensor < TEL_SENSOR_COUNT) {
+        taskENTER_CRITICAL();
+        tel_cache.sensor_status.status[sensor] = status;
+        taskEXIT_CRITICAL();
+    }
+}
+
 void telemetry_update_magnetometer_registers(uint8_t revid, uint8_t bist) {
     taskENTER_CRITICAL();
     tel_cache.magnetometer.revid_register = revid;
@@ -243,14 +250,19 @@ void telemetry_update_magnetorquer_data(const mag_torque_input_t *mag_data) {
 
 void telemetry_update_photodiode_data(const uint16_t photodiode_data[PHD_COUNT]) {
     taskENTER_CRITICAL();
-    memcpy(tel_cache.photodiode.raw_readings, photodiode_data, sizeof(tel_cache.photodiode.raw_readings));
+    if (photodiode_data == NULL) {
+        tel_cache.sensor_status.status[TEL_SENSOR_PHOTODIODES] = TEL_DEVICE_STATUS_BROKEN;
+    } else {
+        memcpy(tel_cache.photodiode.raw_readings, photodiode_data, sizeof(tel_cache.photodiode.raw_readings));
+        tel_cache.sensor_status.status[TEL_SENSOR_PHOTODIODES] = TEL_DEVICE_STATUS_OK;
+    }
     taskEXIT_CRITICAL();
 }
 
 void telemetry_update_gyro_data(const SCH1_result_t *gyro_readings) {
     taskENTER_CRITICAL();
     if (gyro_readings == NULL) {
-        tel_cache.gyro.health = TEL_DEVICE_STATUS_BROKEN;
+        tel_cache.sensor_status.status[TEL_SENSOR_GYRO] = TEL_DEVICE_STATUS_BROKEN;
     } else {
         for (size_t i = 0; i < 3; i++) {
             tel_cache.gyro.rate[i] = gyro_readings->Rate1[i];
@@ -258,7 +270,7 @@ void telemetry_update_gyro_data(const SCH1_result_t *gyro_readings) {
             // float rounding error is well under half a count and rounding gets them back exactly
             tel_cache.gyro.raw_rate[i] = (int32_t)lroundf(gyro_readings->Rate1[i] * (float)SCH16T_SENSITIVITY_RATE1);
         }
-        tel_cache.gyro.health = TEL_DEVICE_STATUS_OK;
+        tel_cache.sensor_status.status[TEL_SENSOR_GYRO] = TEL_DEVICE_STATUS_OK;
     }
     taskEXIT_CRITICAL();
 }
@@ -279,16 +291,14 @@ void telemetry_update_camera_data(status_t capture_result, uint8_t resolution) {
     const tel_device_status_t health = health_from_result(capture_result);
 
     taskENTER_CRITICAL();
-    tel_cache.camera.health = health;
+    tel_cache.sensor_status.status[TEL_SENSOR_CAMERA] = health;
     tel_cache.camera.last_capture_succeeded = capture_result == SUCCESS;
     tel_cache.camera.resolution = resolution;
     taskEXIT_CRITICAL();
 }
 
 void telemetry_update_display_data(tel_device_status_t display_status) {
-    taskENTER_CRITICAL();
-    tel_cache.display_health = display_status;
-    taskEXIT_CRITICAL();
+    telemetry_update_sensor_status(TEL_SENSOR_DISPLAY, display_status);
 }
 
 void telemetry_update_display_result(status_t result) {
@@ -296,14 +306,12 @@ void telemetry_update_display_result(status_t result) {
 }
 
 void telemetry_update_uhf_data(tel_device_status_t uhf_status) {
-    taskENTER_CRITICAL();
-    tel_cache.uhf_health = uhf_status;
-    taskEXIT_CRITICAL();
+    telemetry_update_sensor_status(TEL_SENSOR_UHF, uhf_status);
 }
 
 void telemetry_update_sband_data(tel_device_status_t sband_status, uint32_t last_transmission_timestamp) {
     taskENTER_CRITICAL();
-    tel_cache.sband.health = sband_status;
+    tel_cache.sensor_status.status[TEL_SENSOR_SBAND] = sband_status;
     tel_cache.sband.last_transmission_timestamp = last_transmission_timestamp;
     taskEXIT_CRITICAL();
 }
@@ -322,6 +330,7 @@ void telemetry_update_eps_data(uint8_t pack_number, float charge_percent, float 
         tel_cache.eps.voltage[pack_number] = voltage;
         tel_cache.eps.current[pack_number] = current;
         tel_cache.eps.temperature[pack_number] = temperature;
+        tel_cache.sensor_status.status[TEL_SENSOR_BATTERY_1 + pack_number] = TEL_DEVICE_STATUS_OK;
         taskEXIT_CRITICAL();
     }
 }
@@ -405,16 +414,13 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
 
     // No SPP headers or timestamps here: uhf_beacon_prepare() wraps this in an SPP packet, whose secondary header has them
     serialize_boot(&w, &downlink->boot);
+    serialize_sensor_status(&w, &downlink->sensor_status);
     serialize_magnetometer(&w, &downlink->magnetometer);
     put_floats(&w, downlink->magnetorquer.duty, TEL_ARRAY_LEN(downlink->magnetorquer.duty));
     put_uint16s(&w, downlink->photodiode.raw_readings, TEL_ARRAY_LEN(downlink->photodiode.raw_readings));
     serialize_gyro(&w, &downlink->gyro);
-    put_status(&w, downlink->camera.health);
     put_bool(&w, downlink->camera.last_capture_succeeded);
     put_uint8(&w, downlink->camera.resolution);
-    put_status(&w, downlink->display_health);
-    put_status(&w, downlink->uhf_health);
-    put_status(&w, downlink->sband.health);
     put_uint32(&w, downlink->sband.last_transmission_timestamp);
     serialize_eps(&w, &downlink->eps);
     serialize_state_machine(&w, &downlink->state_machine);

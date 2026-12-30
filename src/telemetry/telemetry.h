@@ -42,37 +42,61 @@
  *        1     1  Boot: repair
  *        2     8  Boot: blocks_flagged (uint64)
  *       10     8  Boot: blocks_unfixed (uint64)
- *       18    26  magnetometer: revid, bist, raw[3] (int32), gain adjusted[3] (float, uT)
- *       44    12  magnetorquer duty[3] (float, -1..1)
- *       56    36  photodiode raw ADC codes[18] (uint16)
- *       92    25  gyro: raw[3] (int32), rate[3] (float, deg/s), health
- *      117     3  camera: health, last capture succeeded, resolution
- *      120     1  display health
- *      121     1  UHF health
- *      122     5  S-band: health, last transmission timestamp
- *      127    64  EPS: charge, voltage, current, temperature (4 floats each)
- *      191    43  state machine: history[8], transition times[8], input variables[3]
- *      234   113  ADCS (tel_adcs_data_t; its own table is above that struct)
- *      347    64  command timestamps[16]
- *      411    37  MRAM: status, reflash count, reflash timestamps[8]
- *      448    44  OS errors (error_log_t): codes[4], times[4], counts[4] (uint16), total
+ *       18     3  sensor status: 2 bits per device (tel_sensor_t)
+ *       21    26  magnetometer: revid, bist, raw[3] (int32), gain adjusted[3] (float, uT)
+ *       47    12  magnetorquer duty[3] (float, -1..1)
+ *       59    36  photodiode raw ADC codes[18] (uint16)
+ *       95    24  gyro: raw[3] (int32), rate[3] (float, deg/s)
+ *      119     2  camera: last capture succeeded, resolution
+ *      121     4  S-band: last transmission timestamp
+ *      125    64  EPS: charge, voltage, current, temperature (4 floats each)
+ *      189    43  state machine: history[8], transition times[8], input variables[3]
+ *      232   113  ADCS (tel_adcs_data_t; its own table is above that struct)
+ *      345    64  command timestamps[16]
+ *      409    37  MRAM: status, reflash count, reflash timestamps[8]
+ *      446    44  OS errors (error_log_t): codes[4], times[4], counts[4] (uint16), total
+ *      490     2  spare, sent as zeros
  *
  * The timestamp and boot timestamp are in the SPP secondary header, not here.
  */
-#define TEL_DOWNLINK_OFF_ADCS 234
+#define TEL_DOWNLINK_OFF_SENSOR_STATUS 18
+#define TEL_DOWNLINK_OFF_ADCS 232
 #define TEL_DOWNLINK_ADCS_SIZE 113
-#define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE)      // 347
-#define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                      // 411
-#define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)              // 448
-#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + ERROR_LOG_LENGTH * 10 + 4) // 492
+#define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE)      // 345
+#define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                      // 409
+#define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)              // 446
+#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + ERROR_LOG_LENGTH * 10 + 4) // 490
 _Static_assert(TEL_DOWNLINK_USED_SIZE <= TELEMETRY_DOWNLINK_SIZE, "the downlink fields don't fit in the downlink");
 
-// Health of a device, sent as one byte
+// Health of a device, sent as 2 bits (see tel_sensor_t)
 typedef enum {
     TEL_DEVICE_STATUS_OK = 0,
     TEL_DEVICE_STATUS_DISABLED,
     TEL_DEVICE_STATUS_BROKEN,
 } tel_device_status_t;
+
+// Devices whose status is sent. Device n's tel_device_status_t is byte n / 4 of the sensor status section, bits
+// 2 * (n % 4) and up, packed like the MRAM status. A device's readings keep their last good values while it isn't OK
+typedef enum {
+    TEL_SENSOR_GYRO = 0,
+    TEL_SENSOR_PHOTODIODES,
+    TEL_SENSOR_CAMERA,
+    TEL_SENSOR_DISPLAY,
+    TEL_SENSOR_UHF,
+    TEL_SENSOR_SBAND,
+    TEL_SENSOR_BATTERY_1, // the four battery packs' fuel gauges, in order
+    TEL_SENSOR_BATTERY_2,
+    TEL_SENSOR_BATTERY_3,
+    TEL_SENSOR_BATTERY_4,
+    TEL_SENSOR_COUNT, // not a device; at most 12
+} tel_sensor_t;
+
+#define TEL_SENSOR_STATUS_SIZE 3
+_Static_assert(TEL_SENSOR_COUNT <= 4 * TEL_SENSOR_STATUS_SIZE, "device statuses must fit in the sensor status section");
+
+typedef struct {
+    tel_device_status_t status[TEL_SENSOR_COUNT]; // indexed by tel_sensor_t
+} tel_sensor_status_t;
 
 typedef struct {
     uint8_t revid_register; // should not change; tells us whether we can talk to the device at all
@@ -92,19 +116,16 @@ typedef struct {
 
 typedef struct {
     int32_t raw_rate[3]; // Rate1 in raw counts (SCH16T_SENSITIVITY_RATE1 per dps). The sheet's 26 bytes match the
-                         // magnetometer's, but the gyro has no RevID/BIST registers, so it sends 25 (with health)
-    float rate[3];       // degrees per second. Both keep the last good reading while health isn't OK
-    tel_device_status_t health;
+                         // magnetometer's, but the gyro has no RevID/BIST registers, so it sends 24
+    float rate[3];       // degrees per second. Both keep the last good reading while the gyro isn't OK
 } tel_gyro_data_t;
 
 typedef struct {
-    tel_device_status_t health;
     bool last_capture_succeeded;
     uint8_t resolution; // an arducam_resolution_t
 } tel_camera_data_t;
 
 typedef struct {
-    tel_device_status_t health;
     uint32_t last_transmission_timestamp; // last attempted transmission
 } tel_sband_data_t;
 
@@ -172,7 +193,7 @@ typedef enum {
 #define TEL_ADCS_FLAG2_OVERRIDE_BDOT (1u << 1)       // an ADCS_OVERRIDE B-dot-only override is running
 #define TEL_ADCS_FLAG2_OVERRIDE_DIPOLE_OFF (1u << 2) // an ADCS_OVERRIDE magnetorquers-off override is running
 #define TEL_ADCS_FLAG2_CONFIG_SAVE_PENDING (1u << 3) // a SET_ADCS_CONFIG is applied but not in MRAM yet (retrying)
-// Bits 1-7: free
+// Bits 4-7: free
 
 // Bits of tel_adcs_data_t.coil_config (from body_get_coil_config(); set from the ground, see exec_command_adcs())
 #define TEL_ADCS_COIL_ENABLED_X (1u << 0) // bits 0-2: coil x / y / z enabled
@@ -188,30 +209,30 @@ typedef enum {
  * of the downlink; all of it is big-endian, signed values are two's complement
  *
  *   offset  size  field
- *      234    12  position[3]            float, ECI m
- *      246    12  attitude[3]            float, rotation vector rad
- *      258    12  gyro_bias[3]           float, rad/s
- *      270    24  covariance_diag[6]     float, rad^2 then (rad/s)^2
- *      294     1  opmode
- *      295     1  flags                  TEL_ADCS_FLAG_*
- *      296     2  filter_resets
- *      298     4  tle_epoch_unix_time
- *      302    18  rej_gyro_stuck, rej_gyro_spike, rej_mag_stuck, rej_mag_norm, rej_mag_nan, rej_innovation_gated,
+ *      232    12  position[3]            float, ECI m
+ *      244    12  attitude[3]            float, rotation vector rad
+ *      256    12  gyro_bias[3]           float, rad/s
+ *      268    24  covariance_diag[6]     float, rad^2 then (rad/s)^2
+ *      292     1  opmode
+ *      293     1  flags                  TEL_ADCS_FLAG_*
+ *      294     2  filter_resets
+ *      296     4  tle_epoch_unix_time
+ *      300    18  rej_gyro_stuck, rej_gyro_spike, rej_mag_stuck, rej_mag_norm, rej_mag_nan, rej_innovation_gated,
  *                 rej_null_ptr, rej_bad_dt, rej_pd_total   (uint16 each)
- *      320     3  pd_failing_mask        low 24 bits
- *      323     1  tle_accepted
- *      324     1  tle_rejected
- *      325     1  tle_last_reject
- *      326     2  orbit_fail_streak
- *      328     1  orbit_fail_reason
- *      329     2  gyro_fail_streak
- *      331     6  mag_bias_nT[3]         int16, nT
- *      337     1  flags2                 TEL_ADCS_FLAG2_*
- *      338     1  coil_config            TEL_ADCS_COIL_*
- *      339     3  mag_map[3]             int8 sensor axis codes
- *      342     3  gyro_map[3]            int8 sensor axis codes
- *      344     2  rej_mag_gyro_mismatch  uint16
- *    = 346 last byte of the section; 113 bytes in all
+ *      318     3  pd_failing_mask        low 24 bits
+ *      321     1  tle_accepted
+ *      322     1  tle_rejected
+ *      323     1  tle_last_reject
+ *      324     2  orbit_fail_streak
+ *      326     1  orbit_fail_reason
+ *      327     2  gyro_fail_streak
+ *      329     6  mag_bias_nT[3]         int16, nT
+ *      335     1  flags2                 TEL_ADCS_FLAG2_*
+ *      336     1  coil_config            TEL_ADCS_COIL_*
+ *      337     3  mag_map[3]             int8 sensor axis codes
+ *      340     3  gyro_map[3]            int8 sensor axis codes
+ *      342     2  rej_mag_gyro_mismatch  uint16
+ *    = 344 last byte of the section; 113 bytes in all
  */
 typedef struct {
     float position[3];            // ECI, meters, from the last SGP4 propagation; zero if TEL_ADCS_FLAG_POSITION_VALID is clear
@@ -270,13 +291,12 @@ typedef struct {
 
 typedef struct {
     tel_boot_data_t boot;
+    tel_sensor_status_t sensor_status;
     tel_magnetometer_data_t magnetometer;
     tel_magnetorquer_data_t magnetorquer;
     tel_photodiode_data_t photodiode;
     tel_gyro_data_t gyro;
     tel_camera_data_t camera;
-    tel_device_status_t display_health;
-    tel_device_status_t uhf_health;
     tel_sband_data_t sband;
     tel_eps_data_t eps;
     tel_state_machine_data_t state_machine;
@@ -298,8 +318,7 @@ typedef struct {
 bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, size_t buf_size);
 
 /**
- * Fills in downlink with the current telemetry, and stamps it with the current UTC and the UTC of the last boot
- * (both 0 until UTC is set)
+ * Fills in downlink with the current telemetry. The timestamps are added later, in the SPP secondary header
  *
  * \param downlink - telemetry to fill in
  */
@@ -311,6 +330,15 @@ void telemetry_collect(tel_downlink_t *downlink);
  * \param boot - fields from a valid boot record
  */
 void telemetry_update_boot_data(const tel_boot_data_t *boot);
+
+/**
+ * Updates only a device's status inside the telemetry cache, as from its device check or after a failed read. Its other
+ * telemetry is kept
+ *
+ * \param sensor - device to update
+ * \param status - status of the device
+ */
+void telemetry_update_sensor_status(tel_sensor_t sensor, tel_device_status_t status);
 
 /**
  * Updates the magnetometer registers inside the telemetry cache
@@ -343,9 +371,8 @@ void telemetry_update_magnetorquer_data(const mag_torque_input_t *mag_data);
 /**
  * Updates the photodiode data inside the telemetry cache
  *
- * \param photodiode_data - raw ADC codes, as from phd_read_all()
- *
- * Called by adcs_read_photodiodes() after every good read; a failed read keeps the last good values
+ * \param photodiode_data - raw ADC codes, as from phd_read_all(), or NULL if the read failed. The last good codes are
+ * then kept and the photodiodes are marked as broken
  */
 void telemetry_update_photodiode_data(const uint16_t photodiode_data[PHD_COUNT]);
 
@@ -406,7 +433,7 @@ void telemetry_update_sband_data(tel_device_status_t sband_status, uint32_t last
 void telemetry_update_adcs_data(const tel_adcs_data_t *adcs_data);
 
 /**
- * Updates the eps data inside the telemetry cache
+ * Updates the eps data inside the telemetry cache from a good read, and marks the pack as OK
  *
  * \param pack_number - battery pack being read, from 0 to 3
  * \param charge_percent - state of charge, in percent

@@ -85,9 +85,15 @@ void main_fuel_gauge(void *pvParameters) {
             fg_reading_t *p = &packs[ch];
             if (!p->valid) {
                 warning("fuel_gauge: pack %u no data\n", ch);
+                telemetry_update_sensor_status(TEL_SENSOR_BATTERY_1 + ch, TEL_DEVICE_STATUS_BROKEN);
                 continue;
             }
-            telemetry_update_eps_data(ch, p->soc_pct, p->pack_voltage, p->current_a, p->temp_c);
+            // Disabled gauges read as valid placeholders, which aren't battery data: report the pack as broken instead
+            if (device_disabled(EPS_ID)) {
+                telemetry_update_sensor_status(TEL_SENSOR_BATTERY_1 + ch, TEL_DEVICE_STATUS_BROKEN);
+            } else {
+                telemetry_update_eps_data(ch, p->soc_pct, p->pack_voltage, p->current_a, p->temp_c);
+            }
             debug("fuel_gauge: pack %u SOC=%ld m%%  Vpack=%ld mV  I=%ld mA  T=%ld mC\n", ch, (long)(p->soc_pct * 1000.0f),
                   (long)(p->pack_voltage * 1000.0f), (long)(p->current_a * 1000.0f), (long)(p->temp_c * 1000.0f));
             if (!any_valid || p->soc_pct < min_soc_pct) {

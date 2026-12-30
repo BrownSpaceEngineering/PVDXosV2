@@ -627,7 +627,8 @@ status_t adcs_read_gyro(float *const gyro_rad_s) {
         }
         return result;
     }
-    telemetry_update_gyro_data(&reading);
+    // A disabled gyro "succeeds" with zeros, which aren't a reading: report it as broken instead
+    telemetry_update_gyro_data(device_disabled(GYROSCOPE_ID) ? NULL : &reading);
 
     // Left in the gyro chip's own axes: body() maps them to the body frame itself (sensor_frames.h)
     for (size_t i = 0; i < 3; i++) {
@@ -641,13 +642,15 @@ status_t adcs_read_photodiodes(float *const photodiodes) {
     const status_t result = phd_read_all(codes);
 
     if (result != SUCCESS) {
+        telemetry_update_photodiode_data(NULL);
         handle_read_failure(PHOTODIODE_ID, "photodiode");
         memset(photodiodes, 0, NUM_DIODES * sizeof(float));
         return result;
     }
 
-    // The beacon's raw photodiode codes; a failed read keeps the last good ones
-    telemetry_update_photodiode_data(codes);
+    // The beacon's raw photodiode codes; a failed read keeps the last good ones. Disabled photodiodes "succeed" with
+    // zeros, which aren't a reading: report them as broken instead
+    telemetry_update_photodiode_data(device_disabled(PHOTODIODE_ID) ? NULL : codes);
 
     // codes[n] is PHD_n, which is the PMB's photodiode n + 1: the boards number photodiodes from 1 and the code from 0.
     // PMB PDn leaves on PMB J2 pin n, which meets compute board J13 pin n, which is PHD_(n-1) (PVDXdevref boards/

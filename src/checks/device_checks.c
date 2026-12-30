@@ -114,8 +114,13 @@ bool check_device(device_id_t device_id) {
         state->valid = valid;
         state->checked = true;
         state->last_check_tick = xTaskGetTickCount();
+        const tel_device_status_t health = valid ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN;
         if (device_id == UHF_ID) {
-            telemetry_update_uhf_data(valid ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN);
+            telemetry_update_uhf_data(health);
+        } else if (device_id == SBAND_ID) {
+            telemetry_update_sensor_status(TEL_SENSOR_SBAND, health);
+        } else if (device_id == CAMERA_ID) {
+            telemetry_update_sensor_status(TEL_SENSOR_CAMERA, health);
         }
 
         // Only log a change, so a device that stays dead doesn't log on every re-check

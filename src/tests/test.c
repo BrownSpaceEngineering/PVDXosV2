@@ -945,7 +945,7 @@ void test_telemetry_downlink(void) {
     downlink.magnetometer.gain_adjusted_readings[0] = 1.0f;
     downlink.magnetometer.gain_adjusted_readings[1] = -2.5f;
     downlink.magnetometer.gain_adjusted_readings[2] = 0.15625f;
-    downlink.sband.health = TEL_DEVICE_STATUS_BROKEN;
+    downlink.sensor_status.status[TEL_SENSOR_SBAND] = TEL_DEVICE_STATUS_BROKEN;
     downlink.sband.last_transmission_timestamp = 0xDEADBEEF;
     downlink.photodiode.raw_readings[17] = 0xABCD;
     downlink.state_machine.transition_times[7] = 0x55667788;
@@ -980,6 +980,10 @@ void test_telemetry_downlink(void) {
     downlink.os_errors.times[ERROR_LOG_LENGTH - 1] = 0x11223344;
     downlink.os_errors.counts[ERROR_LOG_LENGTH - 1] = 0xABCD;
     downlink.os_errors.total = 0x55667788;
+    downlink.sensor_status.status[TEL_SENSOR_GYRO] = TEL_DEVICE_STATUS_DISABLED;
+    downlink.sensor_status.status[TEL_SENSOR_PHOTODIODES] = TEL_DEVICE_STATUS_BROKEN;
+    downlink.sensor_status.status[TEL_SENSOR_BATTERY_1] = TEL_DEVICE_STATUS_BROKEN;
+    downlink.sensor_status.status[TEL_SENSOR_BATTERY_4] = TEL_DEVICE_STATUS_DISABLED;
 
     // The expected bytes below were generated with Python's struct module, independently of telemetry.c.
     // Each assert costs RAM in the test image, so rather than comparing every byte, these check one section
@@ -987,12 +991,14 @@ void test_telemetry_downlink(void) {
     const uint8_t expected_boot[] = {0x02, 0x04,
                                      0x41, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
                                      0x40, 0x02, 0x00, 0x04, 0x00, 0x06, 0x00, 0x08};
-    // Magnetometer, right after the 18-byte Boot section
+    // Sensor status, right after the 18-byte Boot section: gyro 1, photodiodes 2; S-band 2, battery 1 2; battery 4 1
+    const uint8_t expected_status[] = {0x09, 0x28, 0x04};
+    // Magnetometer, right after the sensor status
     uint8_t expected_mag[] = {0x5A, 0xA5,                                                              // revid, bist
                               0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFE, 0x12, 0x34, 0x56, 0x78,  // raw
                               0x3F, 0x80, 0x00, 0x00, 0xC0, 0x20, 0x00, 0x00, 0x3E, 0x20, 0x00, 0x00}; // gain adjusted
-    // S-band health and last transmission timestamp
-    uint8_t expected_sband[] = {TEL_DEVICE_STATUS_BROKEN, 0xDE, 0xAD, 0xBE, 0xEF};
+    // S-band last transmission timestamp
+    uint8_t expected_sband[] = {0xDE, 0xAD, 0xBE, 0xEF};
     // ADCS opmode, flags, filter resets and TLE epoch, after its 15 floats
     uint8_t expected_adcs_tail[] = {0x01, 0x09, 0x01, 0x02, 0xCA, 0xFE, 0xF0, 0x0D};
     // ADCS rejects, right after the TLE epoch: 9 uint16 counters, the 3-byte photodiode mask, TLE accepted / rejected /
@@ -1016,25 +1022,27 @@ void test_telemetry_downlink(void) {
     PVDX_ASSERT_MSG(!err, "downlink serialize\n");
     PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 492, "downlink is a 512-byte packet minus its 20 bytes of SPP headers\n");
     PVDX_ASSERT_MSG(memcmp(buf, expected_boot, sizeof(expected_boot)) == 0, "downlink boot bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[18], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
-    PVDX_ASSERT_MSG(buf[90] == 0xAB && buf[91] == 0xCD, "downlink last photodiode (uint16)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[122], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
-    PVDX_ASSERT_MSG(buf[227] == 0x55 && buf[228] == 0x66 && buf[229] == 0x77 && buf[230] == 0x88,
+    PVDX_ASSERT_MSG(memcmp(&buf[18], expected_status, sizeof(expected_status)) == 0, "downlink sensor status bits\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[21], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
+    PVDX_ASSERT_MSG(buf[93] == 0xAB && buf[94] == 0xCD, "downlink last photodiode (uint16)\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[121], expected_sband, sizeof(expected_sband)) == 0, "downlink sband bytes\n");
+    PVDX_ASSERT_MSG(buf[225] == 0x55 && buf[226] == 0x66 && buf[227] == 0x77 && buf[228] == 0x88,
                     "downlink last transition time (uint32)\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[294], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[302], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
-    PVDX_ASSERT_MSG(memcmp(&buf[331], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[292], expected_adcs_tail, sizeof(expected_adcs_tail)) == 0, "downlink adcs tail bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[300], expected_adcs_rejects, sizeof(expected_adcs_rejects)) == 0, "downlink adcs rejects bytes\n");
+    PVDX_ASSERT_MSG(memcmp(&buf[329], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
     // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
-    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 234 && TEL_DOWNLINK_OFF_COMMANDS == 347 && TEL_DOWNLINK_OFF_MRAM == 411 &&
-                        TEL_DOWNLINK_OFF_OS_ERRORS == 448 && TEL_DOWNLINK_USED_SIZE == 492,
+    PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 232 && TEL_DOWNLINK_OFF_COMMANDS == 345 && TEL_DOWNLINK_OFF_MRAM == 409 &&
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 446 && TEL_DOWNLINK_USED_SIZE == 490,
                     "downlink layout table\n");
-    PVDX_ASSERT_MSG(buf[407] == 0xCA && buf[408] == 0xFE && buf[409] == 0xBA && buf[410] == 0xBE,
+    PVDX_ASSERT_MSG(buf[405] == 0xCA && buf[406] == 0xFE && buf[407] == 0xBA && buf[408] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
-    PVDX_ASSERT_MSG(buf[411] == 0x39, "downlink mram status (1 byte)\n");
-    PVDX_ASSERT_MSG(buf[448] == 0x83 && buf[449] == 0x12 && buf[450] == 0x00 && buf[451] == 0x2A, "downlink newest os error code\n");
-    PVDX_ASSERT_MSG(buf[476] == 0x11 && buf[477] == 0x22 && buf[478] == 0x33 && buf[479] == 0x44, "downlink last os error time\n");
-    PVDX_ASSERT_MSG(buf[486] == 0xAB && buf[487] == 0xCD, "downlink last os error count (uint16)\n");
-    PVDX_ASSERT_MSG(buf[488] == 0x55 && buf[489] == 0x66 && buf[490] == 0x77 && buf[491] == 0x88, "downlink os error total\n");
+    PVDX_ASSERT_MSG(buf[409] == 0x39, "downlink mram status (1 byte)\n");
+    PVDX_ASSERT_MSG(buf[446] == 0x83 && buf[447] == 0x12 && buf[448] == 0x00 && buf[449] == 0x2A, "downlink newest os error code\n");
+    PVDX_ASSERT_MSG(buf[474] == 0x11 && buf[475] == 0x22 && buf[476] == 0x33 && buf[477] == 0x44, "downlink last os error time\n");
+    PVDX_ASSERT_MSG(buf[484] == 0xAB && buf[485] == 0xCD, "downlink last os error count (uint16)\n");
+    PVDX_ASSERT_MSG(buf[486] == 0x55 && buf[487] == 0x66 && buf[488] == 0x77 && buf[489] == 0x88, "downlink os error total\n");
+    PVDX_ASSERT_MSG(buf[490] == 0 && buf[491] == 0, "downlink spare bytes are zeros\n");
     PVDX_ASSERT_MSG(buf[TELEMETRY_DOWNLINK_SIZE] == 0xEE && buf[sizeof(buf) - 1] == 0xEE, "nothing written past the downlink\n");
 
     test_log("telemetry downlink rejection tests:\n");
@@ -1044,26 +1052,28 @@ void test_telemetry_downlink(void) {
 }
 
     // Offsets of fields in a serialized downlink, from the order in telemetry_downlink_serialize()
-    #define TEL_OFF_MAG_REGISTERS 18 // revid and bist
-    #define TEL_OFF_MAG_RAW 20  // after revid and bist
-    #define TEL_OFF_MAG_GAIN 32 // gain-adjusted readings
-    #define TEL_OFF_MAGNETORQUER 44
-    #define TEL_OFF_PHOTODIODE 56
-    #define TEL_OFF_GYRO_RAW 92
-    #define TEL_OFF_GYRO_RATE 104
-    #define TEL_OFF_GYRO_HEALTH 116
-    #define TEL_OFF_CAMERA 117 // health, last capture succeeded, resolution
-    #define TEL_OFF_DISPLAY_HEALTH 120
-    #define TEL_OFF_UHF_HEALTH 121
-    #define TEL_OFF_SBAND 122 // health, last transmission timestamp
-    #define TEL_OFF_EPS 127   // charge, voltage, current, temperature; 4 floats each
-    #define TEL_OFF_STATE_HISTORY 191
-    #define TEL_OFF_TRANSITION_TIMES 199
-    #define TEL_OFF_STATE_INPUTS 231
-    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 234: position, attitude, gyro bias, covariance diag, opmode, ...
-    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 302: sensor and orbit checks, 29 bytes
-    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 347
-    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 411: status, reflash count, reflash timestamps
+    #define TEL_OFF_MAG_REGISTERS 21 // revid and bist
+    #define TEL_OFF_MAG_RAW 23  // after revid and bist
+    #define TEL_OFF_MAG_GAIN 35 // gain-adjusted readings
+    #define TEL_OFF_MAGNETORQUER 47
+    #define TEL_OFF_PHOTODIODE 59
+    #define TEL_OFF_GYRO_RAW 95
+    #define TEL_OFF_GYRO_RATE 107
+    #define TEL_OFF_CAMERA 119 // last capture succeeded, resolution
+    #define TEL_OFF_SBAND 121 // last transmission timestamp
+    #define TEL_OFF_EPS 125   // charge, voltage, current, temperature; 4 floats each
+    #define TEL_OFF_STATE_HISTORY 189
+    #define TEL_OFF_TRANSITION_TIMES 197
+    #define TEL_OFF_STATE_INPUTS 229
+    #define TEL_OFF_ADCS TEL_DOWNLINK_OFF_ADCS         // 232: position, attitude, gyro bias, covariance diag, opmode, ...
+    #define TEL_OFF_ADCS_REJECTS (TEL_OFF_ADCS + 68)   // 300: sensor and orbit checks, 29 bytes
+    #define TEL_OFF_COMMANDS TEL_DOWNLINK_OFF_COMMANDS // 345
+    #define TEL_OFF_MRAM TEL_DOWNLINK_OFF_MRAM         // 409: status, reflash count, reflash timestamps
+
+// A device's status in a serialized downlink
+static tel_device_status_t tel_status_in(const uint8_t *buf, tel_sensor_t sensor) {
+    return (tel_device_status_t)((buf[TEL_DOWNLINK_OFF_SENSOR_STATUS + sensor / 4] >> (2 * (sensor % 4))) & 0x03);
+}
 
 // Whether the 4 bytes at p are value, big-endian
 static bool tel_be32_is(const uint8_t *p, uint32_t value) {
@@ -1105,16 +1115,16 @@ void test_telemetry_setters(void) {
     SCH1_result_t gyro = {.Rate1 = {1.0f, -2.5f, 0.15625f}};
     telemetry_update_gyro_data(&gyro);
     telemetry_collect(&downlink);
-    PVDX_ASSERT_MSG(downlink.gyro.health == TEL_DEVICE_STATUS_OK, "gyro OK after a good read\n");
+    PVDX_ASSERT_MSG(downlink.sensor_status.status[TEL_SENSOR_GYRO] == TEL_DEVICE_STATUS_OK, "gyro OK after a good read\n");
     telemetry_update_gyro_data(NULL);
 
     // Display health from a command's result
     telemetry_update_display_result(SUCCESS);
     telemetry_collect(&downlink);
-    ok = downlink.display_health == TEL_DEVICE_STATUS_OK;
+    ok = downlink.sensor_status.status[TEL_SENSOR_DISPLAY] == TEL_DEVICE_STATUS_OK;
     telemetry_update_display_result(ERROR_TASK_DISABLED);
     telemetry_collect(&downlink);
-    ok = ok && downlink.display_health == TEL_DEVICE_STATUS_DISABLED;
+    ok = ok && downlink.sensor_status.status[TEL_SENSOR_DISPLAY] == TEL_DEVICE_STATUS_DISABLED;
     PVDX_ASSERT_MSG(ok, "display health from command results\n");
 
     telemetry_update_display_data(TEL_DEVICE_STATUS_BROKEN);
@@ -1125,6 +1135,9 @@ void test_telemetry_setters(void) {
         telemetry_update_eps_data(pack, 25.0f * (pack + 1), 3.5f + pack, -0.25f * (pack + 1), 20.0f + pack);
     }
     telemetry_update_eps_data(4, 99.0f, 99.0f, 99.0f, 99.0f);
+    // A failed read of the third pack, which must mark only it broken and keep its last good reading
+    telemetry_update_sensor_status(TEL_SENSOR_BATTERY_3, TEL_DEVICE_STATUS_BROKEN);
+    telemetry_update_sensor_status(TEL_SENSOR_COUNT, TEL_DEVICE_STATUS_BROKEN); // not a device: dropped
 
     // 9 transitions into an 8-entry history: the first falls out, and the newest is first
     for (uint8_t i = 0; i < 9; i++) {
@@ -1148,9 +1161,15 @@ void test_telemetry_setters(void) {
     for (size_t i = 0; i < PHD_COUNT; i++) {
         photodiodes[i] = (uint16_t)(0x0101u * i + 1);
     }
+    // A good read, then a failed one, which must mark them broken but keep the last good codes
     telemetry_update_photodiode_data(photodiodes);
+    telemetry_collect(&downlink);
+    PVDX_ASSERT_MSG(downlink.sensor_status.status[TEL_SENSOR_PHOTODIODES] == TEL_DEVICE_STATUS_OK, "photodiodes OK after a good read\n");
+    telemetry_update_photodiode_data(NULL);
 
-    telemetry_update_sband_data(TEL_DEVICE_STATUS_BROKEN, 0xDEADBEEF);
+    // A device check only changes the health, so the timestamp must survive it
+    telemetry_update_sband_data(TEL_DEVICE_STATUS_OK, 0xDEADBEEF);
+    telemetry_update_sensor_status(TEL_SENSOR_SBAND, TEL_DEVICE_STATUS_BROKEN);
 
     tel_adcs_data_t adcs = {
         .opmode = TEL_ADCS_OPMODE_DETUMBLE_ONLY,
@@ -1167,8 +1186,13 @@ void test_telemetry_setters(void) {
     // A good capture, then a failed one, which must be what's sent
     telemetry_update_camera_data(SUCCESS, 1);
     telemetry_collect(&downlink);
-    PVDX_ASSERT_MSG(downlink.camera.health == TEL_DEVICE_STATUS_OK && downlink.camera.last_capture_succeeded,
+    PVDX_ASSERT_MSG(downlink.sensor_status.status[TEL_SENSOR_CAMERA] == TEL_DEVICE_STATUS_OK && downlink.camera.last_capture_succeeded,
                     "camera OK after a capture\n");
+    telemetry_update_sensor_status(TEL_SENSOR_CAMERA, TEL_DEVICE_STATUS_BROKEN);
+    telemetry_collect(&downlink);
+    PVDX_ASSERT_MSG(downlink.sensor_status.status[TEL_SENSOR_CAMERA] == TEL_DEVICE_STATUS_BROKEN && downlink.camera.last_capture_succeeded &&
+                        downlink.camera.resolution == 1,
+                    "camera check only changes its health\n");
     telemetry_update_camera_data(ERROR_SANITY_CHECK_FAILED, 2);
 
     // Bits 0, 9 and 12
@@ -1180,12 +1204,12 @@ void test_telemetry_setters(void) {
                         tel_be32_is(&buf[6], 3) && tel_be32_is(&buf[10], 0x40000000u) && tel_be32_is(&buf[14], 1),
                     "boot slot, repair status and masks\n");
     telemetry_update_boot_data(&original_boot); // Keep the real boot record for later beacons.
-    PVDX_ASSERT_MSG(buf[TEL_OFF_GYRO_HEALTH] == TEL_DEVICE_STATUS_BROKEN, "gyro broken after a failed read\n");
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_GYRO) == TEL_DEVICE_STATUS_BROKEN, "gyro broken after a failed read\n");
     PVDX_ASSERT_MSG(tel_be_float_is(&buf[TEL_OFF_GYRO_RATE], 1.0f) && tel_be_float_is(&buf[TEL_OFF_GYRO_RATE + 4], -2.5f) &&
                         tel_be_float_is(&buf[TEL_OFF_GYRO_RATE + 8], 0.15625f),
                     "gyro keeps the last good rates\n");
-    PVDX_ASSERT_MSG(buf[TEL_OFF_DISPLAY_HEALTH] == TEL_DEVICE_STATUS_BROKEN, "display health\n");
-    PVDX_ASSERT_MSG(buf[TEL_OFF_UHF_HEALTH] == TEL_DEVICE_STATUS_OK, "uhf health\n");
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_DISPLAY) == TEL_DEVICE_STATUS_BROKEN, "display health\n");
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_UHF) == TEL_DEVICE_STATUS_OK, "uhf health\n");
 
     ok = true;
     for (uint8_t pack = 0; pack < 4; pack++) {
@@ -1195,6 +1219,11 @@ void test_telemetry_setters(void) {
             tel_be_float_is(&buf[TEL_OFF_EPS + 48 + 4 * pack], 20.0f + pack);
     }
     PVDX_ASSERT_MSG(ok, "eps packs, and pack 4 dropped\n");
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_BATTERY_1) == TEL_DEVICE_STATUS_OK &&
+                        tel_status_in(buf, TEL_SENSOR_BATTERY_2) == TEL_DEVICE_STATUS_OK &&
+                        tel_status_in(buf, TEL_SENSOR_BATTERY_3) == TEL_DEVICE_STATUS_BROKEN &&
+                        tel_status_in(buf, TEL_SENSOR_BATTERY_4) == TEL_DEVICE_STATUS_OK,
+                    "eps health per pack\n");
 
     ok = true;
     for (uint8_t i = 0; i < 8; i++) {
@@ -1226,8 +1255,9 @@ void test_telemetry_setters(void) {
             buf[TEL_OFF_PHOTODIODE + 2 * i + 1] == (uint8_t)photodiodes[i];
     }
     PVDX_ASSERT_MSG(ok, "photodiode codes, in order\n");
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_PHOTODIODES) == TEL_DEVICE_STATUS_BROKEN, "photodiodes broken after a failed read\n");
 
-    PVDX_ASSERT_MSG(buf[TEL_OFF_SBAND] == TEL_DEVICE_STATUS_BROKEN && tel_be32_is(&buf[TEL_OFF_SBAND + 1], 0xDEADBEEF), "sband data\n");
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_SBAND) == TEL_DEVICE_STATUS_BROKEN && tel_be32_is(&buf[TEL_OFF_SBAND], 0xDEADBEEF), "sband data\n");
 
     // opmode 1, flags 0x11, filter resets 0x0102, TLE epoch, after the 15 floats
     static const uint8_t adcs_tail[] = {0x01, 0x11, 0x01, 0x02, 0xCA, 0xFE, 0xF0, 0x0D};
@@ -1243,7 +1273,7 @@ void test_telemetry_setters(void) {
                         tel_be32_is(&buf[TEL_OFF_GYRO_RAW + 8], 250),
                     "gyro raw counts from the rates\n");
     PVDX_ASSERT_MSG(
-        buf[TEL_OFF_CAMERA] == TEL_DEVICE_STATUS_BROKEN && buf[TEL_OFF_CAMERA + 1] == TELEMETRY_FALSE && buf[TEL_OFF_CAMERA + 2] == 2,
+        tel_status_in(buf, TEL_SENSOR_CAMERA) == TEL_DEVICE_STATUS_BROKEN && buf[TEL_OFF_CAMERA] == TELEMETRY_FALSE && buf[TEL_OFF_CAMERA + 1] == 2,
         "camera broken after a failed capture\n");
     PVDX_ASSERT_MSG(buf[TEL_OFF_STATE_INPUTS] == 0x01 && buf[TEL_OFF_STATE_INPUTS + 1] == 0x12 && buf[TEL_OFF_STATE_INPUTS + 2] == 0x00,
                     "state inputs packed as bits\n");
@@ -1275,7 +1305,7 @@ void test_telemetry_setters(void) {
     // All three MRAMs OK is 0b010101: each chip's state in its own 2 bits
     PVDX_ASSERT_MSG(buf[TEL_OFF_MRAM] != 0xFF && (buf[TEL_OFF_MRAM] == 0x15) == mram_okay && tel_be32_is(&buf[TEL_OFF_MRAM + 1], 3),
                     "mram check publishes status, keeps reflashes\n");
-    PVDX_ASSERT_MSG(buf[TEL_OFF_DISPLAY_HEALTH] == (display_okay ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN),
+    PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_DISPLAY) == (display_okay ? TEL_DEVICE_STATUS_OK : TEL_DEVICE_STATUS_BROKEN),
                     "display check publishes health\n");
     // A magnetometer that answered ran the self test, whose result has STE and the BW/BP settings in its low bits
     PVDX_ASSERT_MSG(buf[TEL_OFF_MAG_REGISTERS] == (magnetometer_okay ? RM3100_REVID_VALUE : 0) &&
