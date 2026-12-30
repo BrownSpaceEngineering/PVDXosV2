@@ -104,20 +104,14 @@ static input_update_data_t perovskite_downlinked_input = {
     .new_values = {.perovskite_data_ready_for_downlink = false},
 };
 
-// TODO: a FIN arriving after its txn was dropped (pass ended) is ACKed as stale but doesn't clear the input
-void cfdp_send_complete(const cfdp_transaction_t *txn) {
-    if (txn->direction != CFDP_SEND || txn->condition_code != CFDP_COND_NOERROR || !txn->delivery_complete) {
-        return;
-    }
-
+void cfdp_clear_downlink_input(cfdp_file_t file) {
     input_update_data_t *p_update;
-    switch ((cfdp_file_t)txn->file) {
+    switch (file) {
         case CFDP_FILE_IMAGE:
             p_update = &image_downlinked_input; // Lets the next picture be taken
             break;
         case CFDP_FILE_PEROVSKITE:
-            // TODO: clears after any sweep is sent; only clear once every unsent sweep is
-            p_update = &perovskite_downlinked_input; // Lets the next sweep be taken
+            p_update = &perovskite_downlinked_input; // Only reported: sweeps are taken on a schedule anyway
             break;
         default:
             return;
@@ -126,10 +120,33 @@ void cfdp_send_complete(const cfdp_transaction_t *txn) {
     command_t cmd = get_state_input_update_command(p_update);
     status_t status = enqueue_command(&cmd);
     if (status != SUCCESS) {
-        warning("cfdp: failed to report file %u downlinked (status %d)\n", txn->file, status);
+        warning("cfdp: failed to clear the downlink input of file %u (status %d)\n", file, status);
+    }
+}
+
+// Whether a delivered sweep is the newest one in MRAM. SEND_IV_CURVE sends every sweep oldest first, so the newest is
+// sent last; and no sweep is taken during a pass (CFDP only runs in the pass states), so it can't change meanwhile
+static bool cfdp_sent_newest_sweep(const cfdp_transaction_t *txn) {
+    uint8_t slots[PEROVSKITE_SLOT_COUNT];
+    const uint8_t count = perovskite_sweep_slots_oldest_first(slots);
+    uint32_t newest_offset;
+    return count > 0 && perovskite_sweep_mram_offset(slots[count - 1U], &newest_offset) == SUCCESS &&
+        txn->file_mram_offset == newest_offset;
+}
+
+// TODO: a FIN arriving after its txn was dropped (pass ended) is ACKed as stale but doesn't clear the input
+void cfdp_send_complete(const cfdp_transaction_t *txn) {
+    if (txn->direction != CFDP_SEND || txn->condition_code != CFDP_COND_NOERROR || !txn->delivery_complete) {
         return;
     }
     info("cfdp: file %u downlinked\n", txn->file);
+
+    // Every sweep is sent as its own file: perovskite_data_ready_for_downlink only clears with the newest one, since
+    // nothing tracks which of the older ones the ground has
+    if ((cfdp_file_t)txn->file == CFDP_FILE_PEROVSKITE && !cfdp_sent_newest_sweep(txn)) {
+        return;
+    }
+    cfdp_clear_downlink_input((cfdp_file_t)txn->file);
 }
 
 command_t get_cfdp_put_command(cfdp_file_t file, uint8_t index, radio_stream_t stream) {

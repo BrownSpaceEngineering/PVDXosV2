@@ -1525,18 +1525,43 @@ static const transition_case_t transition_cases[] = {
     {"idle: uhf pass beats a picture", STATE_IDLE, {TC_BATTERY_OK, .uhf_pass_pending = true, .in_sunlight = true}, STATE_UHF_PASS},
     {"idle: sband pass beats a picture", STATE_IDLE, {TC_BATTERY_OK, .sband_pass_pending = true, .in_sunlight = true}, STATE_SBAND_PASS},
     {"idle: picture beats perovskite", STATE_IDLE, {TC_BATTERY_OK, .in_sunlight = true}, STATE_PICTURE_CAPTURE},
-    {"idle: perovskite once the photo is taken",
+    {"idle: sweep an hour after the last in sunlight",
      STATE_IDLE,
-     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true},
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true,
+      .current_tick = STATE_S_TO_TICKS(PEROVSKITE_SUNLIGHT_INTERVAL_S)},
+     STATE_PEROVSKITE_CAPTURE},
+    {"idle: no sweep before the hour in sunlight",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true,
+      .current_tick = STATE_S_TO_TICKS(PEROVSKITE_SUNLIGHT_INTERVAL_S) - 1},
+     STATE_IDLE},
+    {"idle: no sweep after only an hour in darkness",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .current_tick = STATE_S_TO_TICKS(PEROVSKITE_SUNLIGHT_INTERVAL_S)},
+     STATE_IDLE},
+    {"idle: sweep four hours after the last in darkness",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .current_tick = STATE_S_TO_TICKS(PEROVSKITE_ECLIPSE_INTERVAL_S)},
+     STATE_PEROVSKITE_CAPTURE},
+    {"idle: a failed sweep isn't retried before the next is due",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .last_perovskite_tick = 1000,
+      .current_tick = 1000 + STATE_S_TO_TICKS(PEROVSKITE_SUNLIGHT_INTERVAL_S) - 1},
+     STATE_IDLE},
+    {"idle: sweep due across tick wraparound",
+     STATE_IDLE,
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .last_perovskite_tick = (TickType_t)-10,
+      .current_tick = STATE_S_TO_TICKS(PEROVSKITE_SUNLIGHT_INTERVAL_S) - 10},
      STATE_PEROVSKITE_CAPTURE},
     {"idle: perovskite beats a due reflash",
      STATE_IDLE,
      {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) + 1},
      STATE_PEROVSKITE_CAPTURE},
-    {"idle: no sweep once the data is ready",
+    {"idle: sweeps even with earlier sweeps not yet downlinked",
      STATE_IDLE,
-     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .perovskite_data_ready_for_downlink = true},
-     STATE_IDLE},
+     {TC_BATTERY_OK, .in_sunlight = true, .photo_taken_for_downlink = true, .perovskite_data_ready_for_downlink = true,
+      .current_tick = STATE_S_TO_TICKS(PEROVSKITE_SUNLIGHT_INTERVAL_S)},
+     STATE_PEROVSKITE_CAPTURE},
     {"idle: reflash once the interval has passed",
      STATE_IDLE,
      {TC_BATTERY_OK, .current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) + 1},
@@ -1636,34 +1661,61 @@ static const transition_case_t transition_cases[] = {
      STATE_IDLE},
 
     // PEROVSKITE_CAPTURE
-    {"perovskite: data ready -> idle",
+    // PEROVSKITE_CAPTURE: waits for perovskite_capture_on_enter's start update (last_perovskite_tick ==
+    // last_transition_tick), then for the perovskite task to report the sweep finished, saved or not
+    {"perovskite: waits for its start update",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .perovskite_data_ready_for_downlink = true},
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_perovskite_tick = 50, .current_tick = 200},
+     STATE_PEROVSKITE_CAPTURE},
+    {"perovskite: start update lost -> idle",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_perovskite_tick = 50,
+      .current_tick = 100 + pdMS_TO_TICKS(PEROVSKITE_START_TIMEOUT_MS)},
      STATE_IDLE},
+    {"perovskite: stays while sweeping",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_perovskite_tick = 100, .current_tick = 200, .perovskite_sweep_in_progress = true},
+     STATE_PEROVSKITE_CAPTURE},
+    {"perovskite: sweep finished (saved or not) -> idle",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .last_transition_tick = 100, .last_perovskite_tick = 100, .current_tick = 200},
+     STATE_IDLE},
+    {"perovskite: unsent sweeps don't end it",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_OK, .perovskite_sweep_in_progress = true, .perovskite_data_ready_for_downlink = true},
+     STATE_PEROVSKITE_CAPTURE},
     {"perovskite: uhf pass ends the sweep",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .uhf_pass_pending = true},
+     {TC_BATTERY_OK, .in_sunlight = true, .perovskite_sweep_in_progress = true, .uhf_pass_pending = true},
      STATE_IDLE},
     {"perovskite: sband pass ends the sweep",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .sband_pass_pending = true},
+     {TC_BATTERY_OK, .in_sunlight = true, .perovskite_sweep_in_progress = true, .sband_pass_pending = true},
      STATE_IDLE},
+    {"perovskite: low battery ends the sweep",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_LOW, .perovskite_sweep_in_progress = true},
+     STATE_IDLE},
+    {"perovskite: FORCE_HIGH keeps it going on a low battery",
+     STATE_PEROVSKITE_CAPTURE,
+     {TC_BATTERY_LOW, .perovskite_sweep_in_progress = true, .power_state_override = FORCE_HIGH},
+     STATE_PEROVSKITE_CAPTURE},
     {"perovskite: sweeping before the timeout",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 1},
+     {TC_BATTERY_OK, .perovskite_sweep_in_progress = true, .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 1},
      STATE_PEROVSKITE_CAPTURE},
     {"perovskite: timeout -> idle",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS)},
+     {TC_BATTERY_OK, .perovskite_sweep_in_progress = true, .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS)},
      STATE_IDLE},
     {"perovskite: timeout across tick wraparound",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .last_transition_tick = (TickType_t)-10,
+     {TC_BATTERY_OK, .perovskite_sweep_in_progress = true, .last_transition_tick = (TickType_t)-10, .last_perovskite_tick = (TickType_t)-10,
       .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 10},
      STATE_IDLE},
     {"perovskite: before the timeout across tick wraparound",
      STATE_PEROVSKITE_CAPTURE,
-     {TC_BATTERY_OK, .in_sunlight = true, .last_transition_tick = (TickType_t)-10,
+     {TC_BATTERY_OK, .perovskite_sweep_in_progress = true, .last_transition_tick = (TickType_t)-10, .last_perovskite_tick = (TickType_t)-10,
       .current_tick = pdMS_TO_TICKS(PEROVSKITE_CAPTURE_TIMEOUT_MS) - 11},
      STATE_PEROVSKITE_CAPTURE},
 
@@ -1742,7 +1794,8 @@ static void test_states_transition_table(void) {
 typedef enum {
     SWEEP_SUNLIGHT,
     SWEEP_PHOTO_TAKEN,
-    SWEEP_PEROVSKITE_READY,
+    SWEEP_PEROVSKITE_DUE,
+    SWEEP_PEROVSKITE_IN_PROGRESS,
     SWEEP_UHF_PASS,
     SWEEP_SBAND_PASS,
     SWEEP_REFLASH_IN_PROGRESS,
@@ -1757,13 +1810,20 @@ static bool sweep_has(uint32_t bits, sweep_bit_t bit) {
     return (bits >> bit) & 1u;
 }
 
-// All ticks are equal unless the reflash is due, so no timeout fires and a reflash's start update counts as applied. The
-// photo override's time is in the future, so it is due only when UTC is unknown
+// The state has just been entered (last_transition_tick == current_tick), so no timeout fires. A reflash or sweep that
+// isn't due has its last tick equal to that too, so in its own state its start update counts as applied; one that is due
+// was last started long ago, so in its own state its start update hasn't arrived yet. The photo override's time is in
+// the future, so it is due only when UTC is unknown
 static input_t sweep_input(uint32_t bits, power_override_t override) {
     input_t in = {0};
+    const TickType_t now = 2u * STATE_S_TO_TICKS(PEROVSKITE_ECLIPSE_INTERVAL_S);
+    in.current_tick = now;
+    in.last_transition_tick = now;
     in.in_sunlight = sweep_has(bits, SWEEP_SUNLIGHT);
     in.photo_taken_for_downlink = sweep_has(bits, SWEEP_PHOTO_TAKEN);
-    in.perovskite_data_ready_for_downlink = sweep_has(bits, SWEEP_PEROVSKITE_READY);
+    // Due in sunlight and in darkness alike
+    in.last_perovskite_tick = sweep_has(bits, SWEEP_PEROVSKITE_DUE) ? now - STATE_S_TO_TICKS(PEROVSKITE_ECLIPSE_INTERVAL_S) : now;
+    in.perovskite_sweep_in_progress = sweep_has(bits, SWEEP_PEROVSKITE_IN_PROGRESS);
     in.uhf_pass_pending = sweep_has(bits, SWEEP_UHF_PASS);
     in.sband_pass_pending = sweep_has(bits, SWEEP_SBAND_PASS);
     in.reflash_in_progress = sweep_has(bits, SWEEP_REFLASH_IN_PROGRESS);
@@ -1771,11 +1831,7 @@ static input_t sweep_input(uint32_t bits, power_override_t override) {
     in.override_photo_time = 2000;
     in.utc_valid = sweep_has(bits, SWEEP_UTC_VALID);
     in.current_utc = 1000;
-    if (sweep_has(bits, SWEEP_REFLASH_DUE)) {
-        // Just entered (REFLASH then waits for its start update, which has not been applied)
-        in.current_tick = pdMS_TO_TICKS(REFLASH_INTERVAL_MS) + 1;
-        in.last_transition_tick = in.current_tick;
-    }
+    in.last_reflash_tick = sweep_has(bits, SWEEP_REFLASH_DUE) ? now - pdMS_TO_TICKS(REFLASH_INTERVAL_MS) - 1 : now;
     in.battery_level = sweep_has(bits, SWEEP_BATTERY_LOW) ? 0.0f : 1.0f;
     in.power_state_override = override;
     return in;
@@ -1834,6 +1890,7 @@ static void test_states_sweep(void) {
             const state_id_t from_uhf = mission_states[STATE_UHF_PASS].fetch_next_state(&in);
             const state_id_t from_sband = mission_states[STATE_SBAND_PASS].fetch_next_state(&in);
             const state_id_t from_picture = mission_states[STATE_PICTURE_CAPTURE].fetch_next_state(&in);
+            const state_id_t from_perovskite = mission_states[STATE_PEROVSKITE_CAPTURE].fetch_next_state(&in);
 
             if (power_low && from_idle != STATE_LOW_POWER_IDLE) {
                 sweep_violation(&low_power, "low power: idle goes to low power", STATE_IDLE, from_idle, bits, override);
@@ -1844,6 +1901,10 @@ static void test_states_sweep(void) {
             if (power_low && from_picture != STATE_IDLE) {
                 sweep_violation(&low_power, "low power: picture capture goes back to idle", STATE_PICTURE_CAPTURE, from_picture, bits,
                                 override);
+            }
+            if (power_low && from_perovskite != STATE_IDLE) {
+                sweep_violation(&low_power, "low power: perovskite capture goes back to idle", STATE_PEROVSKITE_CAPTURE, from_perovskite,
+                                bits, override);
             }
             if ((from_low == STATE_LOW_POWER_IDLE) != power_low) {
                 sweep_violation(&low_power, "low power: stays exactly while power is low", STATE_LOW_POWER_IDLE, from_low, bits, override);
@@ -1863,6 +1924,10 @@ static void test_states_sweep(void) {
             }
             if ((in.uhf_pass_pending || in.sband_pass_pending) && from_picture != STATE_IDLE) {
                 sweep_violation(&pass_switch, "picture: a pass sends it back to idle", STATE_PICTURE_CAPTURE, from_picture, bits, override);
+            }
+            if ((in.uhf_pass_pending || in.sband_pass_pending) && from_perovskite != STATE_IDLE) {
+                sweep_violation(&pass_switch, "perovskite: a pass sends it back to idle", STATE_PEROVSKITE_CAPTURE, from_perovskite, bits,
+                                override);
             }
         }
     }

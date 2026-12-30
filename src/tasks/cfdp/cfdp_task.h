@@ -194,8 +194,11 @@ status_t cfdp_find_file(const cfdp_put_t *put, mram_region_t *p_region, uint32_t
 // A put of `file` (a perovskite sweep's slot in `index`) on `stream`, for enqueue_command()
 command_t get_cfdp_put_command(cfdp_file_t file, uint8_t index, radio_stream_t stream);
 // Called when a send transaction completes. If the ground received the whole file, clears the state machine input
-// saying it's waiting for downlink
+// saying it's waiting for downlink (for perovskite sweeps, only once the newest is delivered)
 void cfdp_send_complete(const cfdp_transaction_t *txn);
+// Clears the state machine input saying `file` is waiting for downlink: photo_taken_for_downlink, which lets the next
+// picture be taken, or perovskite_data_ready_for_downlink
+void cfdp_clear_downlink_input(cfdp_file_t file);
 void cfdp_cancel_request(void);
 void cfdp_cancel(void);
 

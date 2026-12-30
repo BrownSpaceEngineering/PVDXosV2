@@ -163,6 +163,12 @@ static void copy_input(input_update_t update, const input_t *const p_new_values)
         case LAST_POWER_OVERRIDE_TICK_UPDATE:
             inputs.last_power_override_tick = p_new_values->last_power_override_tick;
             break;
+        case PEROVSKITE_PROGRESS_UPDATE:
+            inputs.perovskite_sweep_in_progress = p_new_values->perovskite_sweep_in_progress;
+            break;
+        case LAST_PEROVSKITE_TICK_UPDATE:
+            inputs.last_perovskite_tick = p_new_values->last_perovskite_tick;
+            break;
         case NUM_INPUT_UPDATE_OPTIONS:
             // Not an input; listed so that the switch covers the whole enum
             break;
@@ -180,6 +186,8 @@ static void copy_input(input_update_t update, const input_t *const p_new_values)
  */
 void state_machine_init(void) {
     init_states();
+    // Makes the first perovskite sweep due straight after boot, rather than a whole interval later
+    inputs.last_perovskite_tick = xTaskGetTickCount() - STATE_S_TO_TICKS(PEROVSKITE_ECLIPSE_INTERVAL_S);
     enter_state(STATE_IDLE);
     state_machine_initialised = true;
 }
