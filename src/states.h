@@ -46,7 +46,10 @@ typedef enum {
 // Transition thresholds used by states.c (here so that the state machine tests use the same values)
 #define LOW_BATTERY_LEVEL 0.25       // Below 25% charge, go to low power
 #define RECOVERED_BATTERY_LEVEL 0.26 // Above 26% charge, leave low power
-#define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
+// make dev REFLASH_INTERVAL_S=<s> shortens it for bench tests
+#ifndef REFLASH_INTERVAL_MS
+    #define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
+#endif
 #define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
 #define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
 // Give up on a picture whose display/camera/display-off sequence hasn't finished (a command was lost, say). Covers

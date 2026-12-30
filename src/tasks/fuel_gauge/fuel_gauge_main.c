@@ -42,6 +42,17 @@ bool fuel_gauge_get_temperature(float *const p_temp_c) {
     return fresh;
 }
 
+// Checks in with the watchdog if it's time. Called between the task's slow steps, not just once a loop: with the sensors
+// bus held every transfer times out, and init, a read of all packs and the EPS check that follows a failure together ran
+// past the 10 s watchdog timeout (2026-12-22 bench, a gauge holding the bus at boot: "FuelGauge task has not checked in")
+static void fuel_gauge_checkin(pvdx_task_t *const task, command_t *const cmd_checkin) {
+    if (should_checkin(task)) {
+        while (enqueue_command(cmd_checkin) != SUCCESS) {
+            warning("fuel_gauge: Failed to enqueue watchdog checkin command\n");
+        }
+    }
+}
+
 /**
  * \fn main_fuel_gauge
  *
@@ -62,6 +73,7 @@ void main_fuel_gauge(void *pvParameters) {
     } else {
         debug("fuel_gauge: initialized\n");
     }
+    fuel_gauge_checkin(current_task, &cmd_checkin);
 
     // Kept below the watchdog timeout/2 so the task still checks in on time.
     const uint32_t read_interval_ms = 2000;
@@ -69,12 +81,14 @@ void main_fuel_gauge(void *pvParameters) {
     while (true) {
         debug("\n---------- Fuel Gauge Task Loop ----------\n");
         device_recheck_if_due(EPS_ID);
+        fuel_gauge_checkin(current_task, &cmd_checkin);
 
         fg_reading_t packs[FG_NUM_PACKS];
-        status_t rs = fg_read_all(packs);
-        if (rs != SUCCESS) {
-            warning("fuel_gauge: fg_read_all failed for at least one pack (status=%d)\n", rs);
-        }
+        (void)fg_read_all(packs); // warns when a pack starts failing, and logs when it reads again
+        fuel_gauge_checkin(current_task, &cmd_checkin);
+        // With EPS_ID disabled (its check failed) fg_read_all() fills in placeholders marked valid (a full pack), which
+        // must not count as a reading: the charge is unknown, so the battery level below is empty until a check passes
+        const bool gauges_disabled = device_disabled(EPS_ID);
         // Floats printed as integer milli-units to avoid relying on %f in printf.
         // The battery level for the state machine is the lowest state of charge among the packs that read
         bool any_valid = false;
@@ -83,9 +97,8 @@ void main_fuel_gauge(void *pvParameters) {
         uint8_t temp_count = 0;
         for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
             fg_reading_t *p = &packs[ch];
-            if (!p->valid) {
-                warning("fuel_gauge: pack %u no data\n", ch);
-                continue;
+            if (!p->valid || gauges_disabled) {
+                continue; // fg_read_all() has logged it (or EPS_ID's check did)
             }
             telemetry_update_eps_data(ch, p->soc_pct, p->pack_voltage, p->current_a, p->temp_c);
             debug("fuel_gauge: pack %u SOC=%ld m%%  Vpack=%ld mV  I=%ld mA  T=%ld mC\n", ch, (long)(p->soc_pct * 1000.0f),
@@ -107,16 +120,27 @@ void main_fuel_gauge(void *pvParameters) {
             taskEXIT_CRITICAL();
         }
 
-        // Report the battery level as a 0..1 fraction (the scale states.c uses). If no pack read, report full power
-        // so that a dead fuel gauge never forces the satellite into low power.
-        float level = 1.0f;
+        // Report the battery level as a 0..1 fraction (the scale states.c uses). If no pack read, the charge is unknown,
+        // so report an empty battery: the satellite stays in low power until a gauge reads again (the EPS check is
+        // retried, see device_recheck_if_due()) or the ground overrides it (FORCE_HIGH)
+        static bool none_read = false; // Warned about this outage already (once, not every cycle)
+        float level = 0.0f;
         if (any_valid) {
             level = min_soc_pct / 100.0f;
             level = (level < 0.0f) ? 0.0f : (level > 1.0f) ? 1.0f : level;
+            if (none_read) {
+                info("fuel_gauge: a pack reads again, battery level from the gauges\n");
+                none_read = false;
+            }
         } else {
-            warning("fuel_gauge: no pack read, reporting full battery\n");
+            if (!none_read) {
+                warning("fuel_gauge: no pack read, reporting an empty battery (low power until a gauge reads or the ground "
+                        "overrides)\n");
+                none_read = true;
+            }
             // Every gauge failed: the check (which passes while any gauge works) decides whether they're gone
             device_report_failure(EPS_ID);
+            fuel_gauge_checkin(current_task, &cmd_checkin);
         }
         fuel_gauge_inputs.new_values.battery_level = level;
         command_t cmd_battery = get_state_input_update_command(&fuel_gauge_inputs);
@@ -130,12 +154,7 @@ void main_fuel_gauge(void *pvParameters) {
             fg_scan_alerts();
         }
 
-        // Check in with the watchdog task
-        if (should_checkin(current_task)) {
-            while (enqueue_command(&cmd_checkin) != SUCCESS) {
-                warning("fuel_gauge: Failed to enqueue watchdog checkin command\n");
-            }
-        }
+        fuel_gauge_checkin(current_task, &cmd_checkin);
 
         os_delay_ms(read_interval_ms);
     }

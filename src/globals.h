@@ -89,7 +89,6 @@ typedef enum {
 typedef enum {
     // General operations (can be overloaded by any task)
     OPERATION_POWER_OFF = 0,
-    OPERATION_ENABLE_DISABLE_DEVICE, // p_data: NULL
 
     // Watchdog operations
     OPERATION_CHECKIN, // p_data: TaskHandle_t *handle

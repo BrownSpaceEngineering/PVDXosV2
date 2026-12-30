@@ -641,14 +641,20 @@ static status_t gyro_get_data(SCH1_raw_data_t *const data) {
     ret_err_status(gyro_read_registers(gyro_measurement_requests, responses, GYRO_MEASUREMENT_FRAME_COUNT),
                    "gyro: could not read measurement registers\n");
 
-    // Every response carries an error field the sensor sets when the reading cannot be trusted.
-    // TODO: each frame also carries a CRC8 that gyro_crc8() could check here. The Arduino
-    // prototype this was ported from only ever checked the error field, so that is all this
-    // does for now; add the CRC check once the port is confirmed working on real hardware.
+    // Every response carries a CRC8, and an error field the sensor sets when the reading cannot be trusted. A bad CRC
+    // means the frame was corrupted on the wire, so its error field means nothing either; the two are told apart so
+    // that SPI trouble isn't mistaken for a sensor fault (and the other way round)
     data->frame_error = false;
+    data->crc_error = false;
+    data->error_frame = 0;
+    data->error_field = 0;
     for (uint8_t i = 0; i < GYRO_MEASUREMENT_FRAME_COUNT; i++) {
-        if (responses[i] & SCH16T_ERROR_FIELD_MASK) {
+        const bool crc_bad = (uint8_t)(responses[i] & SCH16T_CRC_FIELD_MASK) != gyro_crc8(responses[i]);
+        if (crc_bad || (responses[i] & SCH16T_ERROR_FIELD_MASK)) {
             data->frame_error = true;
+            data->error_frame = i;
+            data->crc_error = crc_bad;
+            data->error_field = (uint8_t)((responses[i] & SCH16T_ERROR_FIELD_MASK) >> SCH16T_ERROR_FIELD_SHIFT);
             break;
         }
     }
@@ -692,8 +698,9 @@ static void gyro_convert_data(const SCH1_raw_data_t *const data_in, SCH1_result_
  *        Acc1 is in m/s^2 and Temp is in degrees Celsius; indices are x, y, z.
  *
  * \returns `status_t` SUCCESS if the read was successful, `ERROR_SANITY_CHECK_FAILED` if
- *          `result` is NULL, `ERROR_SPI_TRANSFER_FAILED` on a SPI communication error, and
- *          `ERROR_READ_FAILED` if the sensor flagged the readings as untrustworthy.
+ *          `result` is NULL, `ERROR_SPI_TRANSFER_FAILED` on a SPI communication error (including a
+ *          frame that fails its CRC), and `ERROR_READ_FAILED` if the sensor flagged the readings as
+ *          untrustworthy.
  *
  * \note `result` is still filled in when `ERROR_READ_FAILED` is returned, so a caller that
  *       wants to look at a suspect reading can, but it should not be trusted as a measurement.
@@ -714,7 +721,18 @@ status_t gyro_read(SCH1_result_t *const result) {
     gyro_convert_data(&raw_data, result);
 
     if (raw_data.frame_error) {
-        warning("gyro: sensor flagged a measurement frame as containing an error\n");
+        // A corrupted frame says nothing about the sensor: the SPI read failed. Flagged readings are the caller's to judge
+        // (ADCS sees them during every UHF transmission), so they are only logged at debug level
+        if (raw_data.crc_error) {
+            warning("gyro: measurement frame %u failed its CRC (corrupted on SPI)\n", (unsigned)raw_data.error_frame);
+            return ERROR_SPI_TRANSFER_FAILED;
+        }
+        static const char *const status_names[] = {"normal", "error", "saturation", "initializing"};
+        debug("gyro: sensor flagged measurement frame %u: error field 0x%x (status %s%s%s)\n", (unsigned)raw_data.error_frame,
+              (unsigned)raw_data.error_field, status_names[raw_data.error_field & SCH16T_ERROR_STATUS],
+              (raw_data.error_field & SCH16T_ERROR_IDS) ? ", common error" : "",
+              (raw_data.error_field & SCH16T_ERROR_CE) ? ", command error" : "");
+        (void)status_names; // Only debug() reads it, and some builds leave debug() out
         return ERROR_READ_FAILED;
     }
 

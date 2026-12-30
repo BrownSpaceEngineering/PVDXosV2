@@ -7,7 +7,6 @@
 
 // Expected command data size, in bytes, for each command type (the "Size" column of the uplink sheet)
 static const uint32_t command_data_sizes[UPLINK_CMD_COUNT] = {
-    [ENABLE_DISABLE_DEVICE] = 3,
     [UPDATE_DISPLAY] = UPLINK_DISPLAY_BITMAP_SIZE,
     [TAKE_IV_CURVE] = 4,
     [SEND_IV_CURVE] = 1,
@@ -90,7 +89,7 @@ static double get_double(uplink_reader_t *r) {
 static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
     cmd->type = get_uint16(r);
     cmd->data_size = get_uint32(r);
-    if (r->overflow || cmd->type >= UPLINK_CMD_COUNT) {
+    if (r->overflow || cmd->type == UPLINK_CMD_RESERVED_0 || cmd->type >= UPLINK_CMD_COUNT) {
         return true;
     }
     if (cmd->data_size != command_data_sizes[cmd->type]) {
@@ -105,13 +104,6 @@ static bool parse_command(uplink_reader_t *r, uplink_parsed_cmd_t *cmd) {
     // Decode the data, which we know is exactly the right size
     uplink_reader_t data = {.buf = cmd->data, .size = cmd->data_size};
     switch (cmd->type) {
-        case ENABLE_DISABLE_DEVICE:
-            cmd->args.device_state.device = get_uint16(&data);
-            cmd->args.device_state.enabled = get_uint8(&data);
-            if (cmd->args.device_state.device >= NUM_DEVICES || cmd->args.device_state.enabled > 1) {
-                return true;
-            }
-            break;
         case UPDATE_DISPLAY:
             break; // the bitmap is used straight from cmd->data
         case TAKE_IV_CURVE:

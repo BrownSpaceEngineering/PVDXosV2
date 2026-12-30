@@ -121,8 +121,10 @@ bool check_device(device_id_t device_id) {
         // Only log a change, so a device that stays dead doesn't log on every re-check
         if (!valid && (was_valid || !state->ever_checked)) {
             warning("%s disabled: its driver calls are now no-ops\n", device_name_of(device_id));
+            telemetry_update_device_disabled(device_id, true);
         } else if (valid && state->ever_checked && !was_valid) {
             info("%s re-enabled\n", device_name_of(device_id));
+            telemetry_update_device_disabled(device_id, false);
         }
         state->ever_checked = true;
     }
@@ -339,7 +341,8 @@ bool check_fuel_gauges(void) {
     if (init_fuel_gauges() == SUCCESS) {
         return true;
     }
-    for (uint8_t ch = 0; ch < FG_NUM_PACKS; ch++) {
+    // A mux that didn't answer leaves every gauge out of reach: trying each again would only hold the bus longer
+    for (uint8_t ch = 0; ch < FG_NUM_PACKS && fg_mux_reachable(); ch++) {
         uint16_t devname = 0;
         if (fg_read_raw(ch, MAX17205_REG_DEVNAME, &devname) == SUCCESS) {
             return true;

@@ -206,10 +206,6 @@ void uplink_commands_dispatch(const uint8_t *data, size_t n) {
                 pending.inputs.new_values.power_state_override = (power_override_t)parsed->args.power_mode;
                 info("uplink: power override %u once the pass ends\n", parsed->args.power_mode);
                 break;
-            case ENABLE_DISABLE_DEVICE:
-                // TODO: to be done through the device mock system
-                info("uplink: command type %u not implemented yet, ignored\n", parsed->type);
-                break;
             default:
                 break; // uplink_packet_parse already rejects unknown types
         }

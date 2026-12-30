@@ -396,6 +396,20 @@ void telemetry_update_os_error(uint8_t error_code, uint32_t error_timestamp) {
     taskEXIT_CRITICAL();
 }
 
+void telemetry_update_device_disabled(device_id_t device_id, bool disabled) {
+    const tel_device_status_t status = disabled ? TEL_DEVICE_STATUS_DISABLED : TEL_DEVICE_STATUS_OK;
+    taskENTER_CRITICAL();
+    switch (device_id) {
+        case GYROSCOPE_ID: tel_cache.gyro.health = status; break;
+        case CAMERA_ID: tel_cache.camera.health = status; break;
+        case DISPLAY_ID: tel_cache.display_health = status; break;
+        case UHF_ID: tel_cache.uhf_health = status; break;
+        case SBAND_ID: tel_cache.sband.health = status; break;
+        default: break; // No health field
+    }
+    taskEXIT_CRITICAL();
+}
+
 void telemetry_update_command(uint32_t command_timestamp) {
     taskENTER_CRITICAL();
     for (size_t i = 15; i > 0; i--) {

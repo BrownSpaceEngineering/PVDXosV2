@@ -93,6 +93,41 @@ ifeq ($(WIPE_BURN_RECORD),1)
     BUILD_TAGS += wipe_burn_record
 endif
 
+# `make dev BURN_BENCH=1` (dev only) builds flatsat-hil's burn test firmware: the burn sequence armed (BURN_SEQUENCE),
+# an hour of its policy lasting a minute (src/burn/burn.c), and the burn pin really driven. Never for flight.
+ifeq ($(BURN_BENCH),1)
+    ifneq ($(filter release test,$(MAKECMDGOALS)),)
+        $(error BURN_BENCH is for dev builds only: it drives the burn pin on a shortened schedule)
+    endif
+    CFLAGS += -DBURN_BENCH -DBURN_SEQUENCE
+    BUILD_TAGS += burn_bench
+    # BURN_HOUR_S=3600 runs the policy in real time (test_burn.py's 30 h test); the default is a minute an hour
+    ifneq ($(BURN_HOUR_S),)
+        CFLAGS += -DBURN_BENCH_HOUR_S=$(BURN_HOUR_S)u
+        BUILD_TAGS += burn_hour_$(BURN_HOUR_S)
+    endif
+endif
+
+# `make dev COSMIC_MONKEY_HZ=1` (dev only) turns on the Cosmic Monkey task, which flips that many random RAM bits a
+# second, for the soak's RAM bit flip runs (soak/bitflips_10min.toml)
+ifneq ($(COSMIC_MONKEY_HZ),)
+    ifneq ($(filter release test,$(MAKECMDGOALS)),)
+        $(error COSMIC_MONKEY_HZ is for dev builds only)
+    endif
+    CFLAGS += -DCOSMIC_MONKEY_HZ=$(COSMIC_MONKEY_HZ)
+    BUILD_TAGS += cosmic_monkey
+endif
+
+# `make dev REFLASH_INTERVAL_S=120` (dev only) runs the reflash task's check of stage 1 and the stage-2 copies every
+# that many seconds instead of every hour, so its repair can be tested on the bench (tests of flash bit flips)
+ifneq ($(REFLASH_INTERVAL_S),)
+    ifneq ($(filter release test,$(MAKECMDGOALS)),)
+        $(error REFLASH_INTERVAL_S is for dev builds only)
+    endif
+    CFLAGS += -DREFLASH_INTERVAL_MS=$(REFLASH_INTERVAL_S)000u # seconds as milliseconds
+    BUILD_TAGS += reflash_interval
+endif
+
 # Map src/foo/bar.c -> build/foo/bar.o so artifacts don't clutter src
 export OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
@@ -263,6 +298,9 @@ dev:
 	$(if $(filter beacon_1min,$(BUILD_TAGS)),echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- " &&,) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
 	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- " &&,) \
+	$(if $(filter burn_bench,$(BUILD_TAGS)),echo " ---  BURN BENCH: ARMED - AN HOUR IS A MINUTE - BURN PIN DRIVEN (BURN_BENCH=1)  --- " &&,) \
+	$(if $(filter reflash_interval,$(BUILD_TAGS)),echo " ---  REFLASH CHECK EVERY $(REFLASH_INTERVAL_S) S INSTEAD OF HOURLY (REFLASH_INTERVAL_S)  --- " &&,) \
+	$(if $(filter cosmic_monkey,$(BUILD_TAGS)),echo " ---  COSMIC MONKEY FLIPS $(COSMIC_MONKEY_HZ) RAM BITS A SECOND (COSMIC_MONKEY_HZ)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 release: clean #Might as well clean before compiling the release build

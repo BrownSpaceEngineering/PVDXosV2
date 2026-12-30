@@ -33,6 +33,12 @@
 #define AT86_FCS_LEN 2              // Matters for IEEE mode but not RAW
 #define UHF_FCS_LEN (UHF_PHY_IS_RAW ? 0 : AT86_FCS_LEN)
 
+// SPI clock to the AT86RF215 (25 MHz at most, AT86RF215 datasheet table 10-29). Atmel Start leaves SERCOM7 at 50 kHz, at which
+// reading a 512-octet frame takes 82 ms: longer than the next frame's preamble (about 10 ms at 50 ksym/s), so of the
+// frames a ground station sends back to back only the first was heard (soak 20261221T201857Z)
+#define UHF_SPI_HZ 3000000u
+_Static_assert(CONF_GCLK_SERCOM7_CORE_FREQUENCY % (2 * UHF_SPI_HZ) == 0, "UHF_SPI_HZ must divide the SERCOM7 clock");
+
 #define AT86_IRQ GPIO(GPIO_PORTA, 27) // temp
 #define AT86_IRQ_LINE 11
 #define AT86_IRQ_PINMUX PINMUX_PA27A_EIC_EXTINT11
@@ -98,10 +104,14 @@ void at86_irq_setup(void) {
     NVIC_EnableIRQ(AT86_IRQ_NVIC);
 }
 
+// Tick of the last radio interrupt, to log how soon after a frame the radio is back in RX
+static volatile TickType_t last_irq_tick;
+
 /**
  * Wakes radio task that then reads IRQ registers with uhf_read_irqs().
  */
 void uhf_radio_irq_handler(void) {
+    last_irq_tick = xTaskGetTickCountFromISR();
     BaseType_t woken = pdFALSE;
     xTaskNotifyFromISR(p_uhf_radio_task->handle, UHF_EVENT_IRQ, eSetBits, &woken);
     portYIELD_FROM_ISR(woken);
@@ -370,18 +380,51 @@ bool uhf_tx_is_enabled(void) {
     return uhf_tx_enabled;
 }
 
+/**
+ * Called when the task woke with no IRQ, while in LISTEN: makes sure a frame from the ground can still get through.
+ * The IRQ pin stays active while any enabled reason is pending, and the EIC only sees its rising edge, so a reason left
+ * unread would hide every later frame; and a radio that has left RX hears nothing. Either is put right and logged.
+ *
+ * \return the IRQ registers if the pin was found held active (they have been read, which releases it), else zeros
+ */
+static uhf_irqs_t uhf_listen_check(void) {
+    uhf_irqs_t irqs = {0};
+    if (gpio_get_pin_level(AT86_IRQ)) {
+        irqs = uhf_read_irqs();
+        warning("Radio: IRQ pin held active with no interrupt seen (RF 0x%x, BBC 0x%x), registers read to release it\n",
+                (unsigned)irqs.rf, (unsigned)irqs.bbc);
+    }
+    at86rf215_rf_state_t state = AT86RF215_STATE_RF_RX;
+    if (at86rf215_get_state(&at86_dev, &state, AT86RF215_RF09) == AT86RF215_OK && state != AT86RF215_STATE_RF_RX &&
+        state != AT86RF215_STATE_RF_TRANSITION) {
+        warning("Radio: not in RX while listening (state %d), going back to RX\n", (int)state);
+        uhf_go_rx();
+    }
+    return irqs;
+}
+
 uhf_rx_t uhf_rx_poll(uhf_ctx_t *ctx, uint32_t events) {
     uhf_rx_t rx = {.kind = UHF_RX_NONE};
-    if (!(events & UHF_EVENT_IRQ)) {
-        return rx;
+    uhf_irqs_t irqs = {0};
+    const TickType_t irq_tick = last_irq_tick; // Before the read: a later interrupt (TRXRDY from going to RX) moves it
+    if (events & UHF_EVENT_IRQ) {
+        irqs = uhf_read_irqs();
+    } else if (ctx->state == LISTEN) {
+        irqs = uhf_listen_check();
     }
-    if (!(uhf_irqs_to_events(uhf_read_irqs()) & UHF_EVENT_RXFE)) {
+    if (!(uhf_irqs_to_events(irqs) & UHF_EVENT_RXFE)) {
         return rx;
     }
 
+    // RXFE leaves the radio in TXPREP, deaf until it is sent back to RX. A ground station sends a turn's frames back to
+    // back, with only a preamble (about 10 ms) between them, so it goes back to RX before the frame is read: the frame
+    // buffer and its length are only overwritten at the next frame's RXFS, after that preamble, and reading the frame
+    // takes about 1.4 ms (soak 20261221T204350Z: classifying first missed the next frame's SFD)
     const TickType_t received = xTaskGetTickCount();
-    uhf_rx_classify(&rx);
-    uhf_go_rx(); // RXFE leaves the radio in TXPREP, whether or not the frame was any good
+    uhf_go_rx();
+    uhf_rx_classify(&rx); // Before any logging, which can block
+    debug("Radio: back in RX %lu ms after the interrupt\n", (unsigned long)((received - irq_tick) * portTICK_PERIOD_MS));
+    (void)irq_tick; // Only debug() reads it, and some builds leave debug() out
 
     if (rx.kind != UHF_RX_NONE) {
         ctx->last_rx = xTaskGetTickCount();
@@ -764,6 +807,10 @@ static bool uhf_wait_txfe(uint32_t timeout_ms) {
 
 bool uhf_chip_setup(void) {
     uhf_radio_ready = false;
+    // spi_m_sync_set_baudrate() takes the BAUD register value, not a frequency (SAMD51 datasheet 35.6.2.3), and only
+    // while the SPI is disabled
+    spi_m_sync_disable(&SPI_UHF);
+    spi_m_sync_set_baudrate(&SPI_UHF, CONF_GCLK_SERCOM7_CORE_FREQUENCY / (2 * UHF_SPI_HZ) - 1);
     spi_m_sync_enable(&SPI_UHF);
 
     UHF_SETUP_TRY(at86_init_pvdx(&at86_dev));

@@ -515,6 +515,11 @@ int cfdp_send_fin(cfdp_transaction_t *transaction) {
     uint8_t *fin_buff = buff + 16;
     fin_buff[0] = CFDP_DIR_FINISHED;
 
+    // A receiver has the whole file once there is nothing left to NAK and data reached the end; the delivery code says
+    // only that (CCSDS 727.0-B), a checksum failure goes in the condition code. A sender takes it from the receiver's FIN
+    if (transaction->direction == CFDP_RECV) {
+        transaction->delivery_complete = transaction->nak_buf.size == 0 && transaction->file_offset >= transaction->file_size;
+    }
     uint8_t del_code = (transaction->delivery_complete) ? 0 : 1;
     fin_buff[1] = (transaction->condition_code << 4) | (del_code << 2) | (0x0);
 

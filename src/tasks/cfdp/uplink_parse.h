@@ -25,7 +25,7 @@
 // commands are run from their data as is, MRAM ones have their data kept in MRAM
 // TODO: the sheet doesn't number the commands; these values assume they're numbered in table order from 0
 typedef enum uplink_cmd_type {
-    ENABLE_DISABLE_DEVICE = 0, // device (u16 device_id_t) | state (u8, 1 = enabled, 0 = disabled). Direct
+    UPLINK_CMD_RESERVED_0 = 0, // was ENABLE_DISABLE_DEVICE (removed): rejected; kept so the other values don't move
     UPDATE_DISPLAY,            // bitmap (u8[UPLINK_DISPLAY_BITMAP_SIZE]). MRAM
     TAKE_IV_CURVE,             // sampling resolution (u32). Direct
     SEND_IV_CURVE,             // u8, no meaning (the sheet gives its data as N/A). Direct
@@ -100,10 +100,6 @@ typedef struct {
     const uint8_t *data; // raw command data; points into the parsed buffer
     // Command data decoded according to type. UPDATE_DISPLAY and SEND_IV_CURVE have no member here
     union {
-        struct {
-            uint16_t device; // a device_id_t
-            uint8_t enabled; // 1 = enabled, 0 = disabled
-        } device_state;      // ENABLE_DISABLE_DEVICE
         uint32_t iv_sampling_resolution;
         uint8_t transmit; // TRANSMIT_ON_OFF; meaning not given yet
         uint8_t reboot;
