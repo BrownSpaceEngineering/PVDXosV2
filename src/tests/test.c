@@ -980,6 +980,9 @@ void test_telemetry_downlink(void) {
     downlink.os_errors.times[ERROR_LOG_LENGTH - 1] = 0x11223344;
     downlink.os_errors.counts[ERROR_LOG_LENGTH - 1] = 0xABCD;
     downlink.os_errors.total = 0x55667788;
+    downlink.thermistors.temps[0] = 1.0f;
+    downlink.thermistors.temps[3] = -2.5f;
+    downlink.sensor_status.status[TEL_SENSOR_THERMISTOR] = TEL_DEVICE_STATUS_BROKEN;
     downlink.sensor_status.status[TEL_SENSOR_GYRO] = TEL_DEVICE_STATUS_DISABLED;
     downlink.sensor_status.status[TEL_SENSOR_PHOTODIODES] = TEL_DEVICE_STATUS_BROKEN;
     downlink.sensor_status.status[TEL_SENSOR_BATTERY_1] = TEL_DEVICE_STATUS_BROKEN;
@@ -991,8 +994,9 @@ void test_telemetry_downlink(void) {
     const uint8_t expected_boot[] = {0x02, 0x04,
                                      0x41, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
                                      0x40, 0x02, 0x00, 0x04, 0x00, 0x06, 0x00, 0x08};
-    // Sensor status, right after the 18-byte Boot section: gyro 1, photodiodes 2; S-band 2, battery 1 2; battery 4 1
-    const uint8_t expected_status[] = {0x09, 0x28, 0x04};
+    // Sensor status, right after the 18-byte Boot section: gyro 1, photodiodes 2; S-band 2, battery 1 2; battery 4 1,
+    // thermistors 2
+    const uint8_t expected_status[] = {0x09, 0x28, 0x24};
     // Magnetometer, right after the sensor status
     uint8_t expected_mag[] = {0x5A, 0xA5,                                                              // revid, bist
                               0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFE, 0x12, 0x34, 0x56, 0x78,  // raw
@@ -1020,7 +1024,7 @@ void test_telemetry_downlink(void) {
     memset(buf, 0xEE, sizeof(buf)); // nonzero, so we can tell nothing was written past the downlink
     err = telemetry_downlink_serialize(&downlink, buf, sizeof(buf));
     PVDX_ASSERT_MSG(!err, "downlink serialize\n");
-    PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 492, "downlink is a 512-byte packet minus its 20 bytes of SPP headers\n");
+    PVDX_ASSERT_MSG(TELEMETRY_DOWNLINK_SIZE == 506, "downlink is a 526-byte packet minus its 20 bytes of SPP headers\n");
     PVDX_ASSERT_MSG(memcmp(buf, expected_boot, sizeof(expected_boot)) == 0, "downlink boot bytes\n");
     PVDX_ASSERT_MSG(memcmp(&buf[18], expected_status, sizeof(expected_status)) == 0, "downlink sensor status bits\n");
     PVDX_ASSERT_MSG(memcmp(&buf[21], expected_mag, sizeof(expected_mag)) == 0, "downlink magnetometer bytes\n");
@@ -1033,7 +1037,7 @@ void test_telemetry_downlink(void) {
     PVDX_ASSERT_MSG(memcmp(&buf[329], expected_adcs_config, sizeof(expected_adcs_config)) == 0, "downlink adcs config bytes\n");
     // Literal offsets on purpose: these check the TEL_DOWNLINK_OFF_* table in telemetry.h rather than trusting it
     PVDX_ASSERT_MSG(TEL_DOWNLINK_OFF_ADCS == 232 && TEL_DOWNLINK_OFF_COMMANDS == 345 && TEL_DOWNLINK_OFF_MRAM == 409 &&
-                        TEL_DOWNLINK_OFF_OS_ERRORS == 446 && TEL_DOWNLINK_USED_SIZE == 490,
+                        TEL_DOWNLINK_OFF_OS_ERRORS == 446 && TEL_DOWNLINK_OFF_THERMISTORS == 490 && TEL_DOWNLINK_USED_SIZE == 506,
                     "downlink layout table\n");
     PVDX_ASSERT_MSG(buf[405] == 0xCA && buf[406] == 0xFE && buf[407] == 0xBA && buf[408] == 0xBE,
                     "downlink last command timestamp (uint32)\n");
@@ -1042,7 +1046,9 @@ void test_telemetry_downlink(void) {
     PVDX_ASSERT_MSG(buf[474] == 0x11 && buf[475] == 0x22 && buf[476] == 0x33 && buf[477] == 0x44, "downlink last os error time\n");
     PVDX_ASSERT_MSG(buf[484] == 0xAB && buf[485] == 0xCD, "downlink last os error count (uint16)\n");
     PVDX_ASSERT_MSG(buf[486] == 0x55 && buf[487] == 0x66 && buf[488] == 0x77 && buf[489] == 0x88, "downlink os error total\n");
-    PVDX_ASSERT_MSG(buf[490] == 0 && buf[491] == 0, "downlink spare bytes are zeros\n");
+    // 1.0f and -2.5f
+    PVDX_ASSERT_MSG(buf[490] == 0x3F && buf[491] == 0x80 && buf[492] == 0x00 && buf[493] == 0x00, "downlink first thermistor\n");
+    PVDX_ASSERT_MSG(buf[502] == 0xC0 && buf[503] == 0x20 && buf[504] == 0x00 && buf[505] == 0x00, "downlink last thermistor\n");
     PVDX_ASSERT_MSG(buf[TELEMETRY_DOWNLINK_SIZE] == 0xEE && buf[sizeof(buf) - 1] == 0xEE, "nothing written past the downlink\n");
 
     test_log("telemetry downlink rejection tests:\n");
@@ -1167,6 +1173,13 @@ void test_telemetry_setters(void) {
     PVDX_ASSERT_MSG(downlink.sensor_status.status[TEL_SENSOR_PHOTODIODES] == TEL_DEVICE_STATUS_OK, "photodiodes OK after a good read\n");
     telemetry_update_photodiode_data(NULL);
 
+    // Likewise for the thermistors
+    static const float thermistors[4] = {1.0f, -2.5f, 0.15625f, 20.0f};
+    telemetry_update_thermistor_data(thermistors);
+    telemetry_collect(&downlink);
+    PVDX_ASSERT_MSG(downlink.sensor_status.status[TEL_SENSOR_THERMISTOR] == TEL_DEVICE_STATUS_OK, "thermistors OK after a good read\n");
+    telemetry_update_thermistor_data(NULL);
+
     // A device check only changes the health, so the timestamp must survive it
     telemetry_update_sband_data(TEL_DEVICE_STATUS_OK, 0xDEADBEEF);
     telemetry_update_sensor_status(TEL_SENSOR_SBAND, TEL_DEVICE_STATUS_BROKEN);
@@ -1255,6 +1268,12 @@ void test_telemetry_setters(void) {
             buf[TEL_OFF_PHOTODIODE + 2 * i + 1] == (uint8_t)photodiodes[i];
     }
     PVDX_ASSERT_MSG(ok, "photodiode codes, in order\n");
+
+    ok = tel_status_in(buf, TEL_SENSOR_THERMISTOR) == TEL_DEVICE_STATUS_BROKEN;
+    for (size_t i = 0; i < 4; i++) {
+        ok = ok && tel_be_float_is(&buf[TEL_DOWNLINK_OFF_THERMISTORS + 4 * i], thermistors[i]);
+    }
+    PVDX_ASSERT_MSG(ok, "thermistors broken, last temperatures kept\n");
     PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_PHOTODIODES) == TEL_DEVICE_STATUS_BROKEN, "photodiodes broken after a failed read\n");
 
     PVDX_ASSERT_MSG(tel_status_in(buf, TEL_SENSOR_SBAND) == TEL_DEVICE_STATUS_BROKEN && tel_be32_is(&buf[TEL_OFF_SBAND], 0xDEADBEEF), "sband data\n");

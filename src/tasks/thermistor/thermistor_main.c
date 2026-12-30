@@ -9,11 +9,14 @@
  * Authors: PVDX
  */
 
+#include <math.h>
+
 #include "checks/device_checks.h"
-#include "logging.h"
-#include "thermistor_task.h"
 #include "cmd_dispatcher.h"
+#include "logging.h"
 #include "os_delay.h"
+#include "telemetry/telemetry.h"
+#include "thermistor_task.h"
 
 // Thermistor task memory structures
 thermistor_task_memory_t thermistor_mem;
@@ -65,11 +68,18 @@ void main_thermistor(void *pvParameters) {
         for (uint8_t i = 0; i < THERM_COUNT; i++) {
             info("thermistor: T%u = %ld mC\n", i, (long)(temps[i] * 1000.0f));
         }
+        // A failed thermistor reads code 0 and 0 C, which would look like a real temperature: send NaN instead
+        for (uint8_t i = 0; i < THERM_COUNT; i++) {
+            if (codes[i] == 0) {
+                temps[i] = NAN;
+            }
+        }
+        // Disabled thermistors "succeed" with a placeholder, which isn't a reading: report them as broken instead
+        telemetry_update_thermistor_data(device_disabled(THERMISTOR_ID) ? NULL : temps);
 
         // Fault-tolerant bang-bang heater control: both heaters together, on the average of the good thermistors.
         heater_control_update(codes);
-        info("thermistor: heater1=%s heater2=%s\n", heater_is_on(0) ? "ON" : "OFF",
-             heater_is_on(1) ? "ON" : "OFF");
+        info("thermistor: heater1=%s heater2=%s\n", heater_is_on(0) ? "ON" : "OFF", heater_is_on(1) ? "ON" : "OFF");
 
         // Check in with the watchdog task
         if (should_checkin(current_task)) {

@@ -467,7 +467,7 @@ static status_t perovskite_run_sweep(void) {
 
 /**
  * TODO: downlink perovskite data. telemetry.h has no perovskite fields yet, and a sweep (about 2 KB) doesn't fit in the
- * 512-byte downlink packet, so this needs its own packet format split over several packets (read back with
+ * 526-byte downlink packet, so this needs its own packet format split over several packets (read back with
  * perovskite_load_sweep()). Sweeps from before a reboot also need sending, so track which sequence numbers
  * have been sent. (Sweeps are taken on a schedule, PEROVSKITE_*_INTERVAL_S in states.h, whether or not they've been sent.)
  */

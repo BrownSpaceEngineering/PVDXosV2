@@ -27,8 +27,8 @@
 
 /* ---------- DOWNLINK ---------- */
 
-// Size of the whole telemetry space packet, SPP headers included (sheet)
-#define TELEMETRY_PACKET_SIZE 512
+// Size of the whole telemetry space packet, SPP headers included
+#define TELEMETRY_PACKET_SIZE 526
 // Size of a serialized downlink: the packet's user data. Bytes after the last field are spare, and are sent as zeros
 #define TELEMETRY_DOWNLINK_SIZE (TELEMETRY_PACKET_SIZE - SPP_PRIMARY_HEADER_SIZE - SPP_SECONDARY_HEADER_SIZE)
 
@@ -55,7 +55,7 @@
  *      345    64  command timestamps[16]
  *      409    37  MRAM: status, reflash count, reflash timestamps[8]
  *      446    44  OS errors (error_log_t): codes[4], times[4], counts[4] (uint16), total
- *      490     2  spare, sent as zeros
+ *      490    16  thermistor temperatures[4] (float, deg C; NaN for one that failed)
  *
  * The timestamp and boot timestamp are in the SPP secondary header, not here.
  */
@@ -65,7 +65,8 @@
 #define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE)      // 345
 #define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                      // 409
 #define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)              // 446
-#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + ERROR_LOG_LENGTH * 10 + 4) // 490
+#define TEL_DOWNLINK_OFF_THERMISTORS (TEL_DOWNLINK_OFF_OS_ERRORS + ERROR_LOG_LENGTH * 10 + 4) // 490
+#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_THERMISTORS + 4 * 4)                         // 506
 _Static_assert(TEL_DOWNLINK_USED_SIZE <= TELEMETRY_DOWNLINK_SIZE, "the downlink fields don't fit in the downlink");
 
 // Health of a device, sent as 2 bits (see tel_sensor_t)
@@ -88,6 +89,7 @@ typedef enum {
     TEL_SENSOR_BATTERY_2,
     TEL_SENSOR_BATTERY_3,
     TEL_SENSOR_BATTERY_4,
+    TEL_SENSOR_THERMISTOR,
     TEL_SENSOR_COUNT, // not a device; at most 12
 } tel_sensor_t;
 
@@ -143,6 +145,10 @@ typedef struct {
     uint8_t input_variables[3];   // TEL_INPUT_* bits: bit n is input_variables[n / 8] bit n % 8
 } tel_state_machine_data_t;
 
+typedef struct {
+    float temps[4];
+} tel_thermistor_data_t;
+
 // Bits of tel_state_machine_data_t.input_variables: the boolean state machine inputs (input_t in states.h)
 typedef enum {
     TEL_INPUT_IN_SUNLIGHT = 0,
@@ -189,7 +195,7 @@ typedef enum {
 #define TEL_ADCS_FLAG_BDOT_SPINUP (1u << 7)
 
 // Bits of tel_adcs_data_t.flags2
-#define TEL_ADCS_FLAG2_MAG_BIAS_APPLIED (1u << 0) // body() is subtracting mag_bias_nT from the magnetometer readings
+#define TEL_ADCS_FLAG2_MAG_BIAS_APPLIED (1u << 0)    // body() is subtracting mag_bias_nT from the magnetometer readings
 #define TEL_ADCS_FLAG2_OVERRIDE_BDOT (1u << 1)       // an ADCS_OVERRIDE B-dot-only override is running
 #define TEL_ADCS_FLAG2_OVERRIDE_DIPOLE_OFF (1u << 2) // an ADCS_OVERRIDE magnetorquers-off override is running
 #define TEL_ADCS_FLAG2_CONFIG_SAVE_PENDING (1u << 3) // a SET_ADCS_CONFIG is applied but not in MRAM yet (retrying)
@@ -246,12 +252,12 @@ typedef struct {
 
     // Sensor and input checks in body() (adcs-c body_sensor_rejects_t), compacted. Counters are totals since boot and
     // saturate at their maximum instead of wrapping (a stuck sensor reaches 65535 in under 2 hours at 10 Hz)
-    uint16_t rej_gyro_stuck, rej_gyro_spike;                // gyro samples rejected: exact repeats, implausible jumps
-    uint16_t rej_mag_stuck, rej_mag_norm, rej_mag_nan;      // magnetometer samples rejected: repeats, |B| vs model, NaN
-    uint16_t rej_innovation_gated;                          // filter updates skipped by the innovation gate
-    uint16_t rej_null_ptr, rej_bad_dt;                      // body() calls with a NULL input / an unusable dt
-    uint16_t rej_pd_total;                                  // photodiode readings rejected, all diodes together
-    uint32_t pd_failing_mask;    // bit k: photodiode k rejected for TEL_ADCS_PD_FAILING_TICKS ticks in a row now. Sent as 3 bytes
+    uint16_t rej_gyro_stuck, rej_gyro_spike;           // gyro samples rejected: exact repeats, implausible jumps
+    uint16_t rej_mag_stuck, rej_mag_norm, rej_mag_nan; // magnetometer samples rejected: repeats, |B| vs model, NaN
+    uint16_t rej_innovation_gated;                     // filter updates skipped by the innovation gate
+    uint16_t rej_null_ptr, rej_bad_dt;                 // body() calls with a NULL input / an unusable dt
+    uint16_t rej_pd_total;                             // photodiode readings rejected, all diodes together
+    uint32_t pd_failing_mask;           // bit k: photodiode k rejected for TEL_ADCS_PD_FAILING_TICKS ticks in a row now. Sent as 3 bytes
     uint8_t tle_accepted, tle_rejected; // TLE uplinks adopted / rejected
     uint8_t tle_last_reject;            // BODY_ORBIT_* reason of the most recent rejected TLE
     uint16_t orbit_fail_streak;         // consecutive ticks with no usable orbit (0 = orbit OK now)
@@ -283,8 +289,8 @@ typedef struct {
 } tel_mram_data_t;
 
 typedef struct {
-    uint8_t stage2_slot;    // Stage-2 copy number (1-8), or BOOT_STAGE2_SLOT_*
-    uint8_t repair;         // boot_repair_t; BOOT_REPAIR_DONE is 4
+    uint8_t stage2_slot;     // Stage-2 copy number (1-8), or BOOT_STAGE2_SLOT_*
+    uint8_t repair;          // boot_repair_t; BOOT_REPAIR_DONE is 4
     uint64_t blocks_flagged; // Bit n: app block n failed CRC or had a flash ECC error
     uint64_t blocks_unfixed; // Bit n: app block n was still wrong at OS startup
 } tel_boot_data_t;
@@ -303,6 +309,7 @@ typedef struct {
     tel_adcs_data_t adcs;
     uint32_t command_timestamps[16]; // sent timestamps of received commands (sheet: uint16, which can't hold them)
     tel_mram_data_t mram;
+    tel_thermistor_data_t thermistors;
     error_log_t os_errors;
 } tel_downlink_t;
 
@@ -480,5 +487,13 @@ void telemetry_update_reflashes(uint32_t count, const uint32_t timestamps[8]);
  * \param command_timestamp - sent timestamp of the received command
  */
 void telemetry_update_command(uint32_t command_timestamp);
+
+/**
+ * Updates the thermistor temperatures inside the telemetry cache
+ *
+ * \param temps - temperatures from the 4 thermistors, in degrees Celsius (NaN for one that failed), or NULL if the
+ * thermistors are disabled. The last temperatures are then kept and the thermistors are marked as broken
+ */
+void telemetry_update_thermistor_data(const float temps[4]);
 
 #endif

@@ -316,6 +316,17 @@ void telemetry_update_sband_data(tel_device_status_t sband_status, uint32_t last
     taskEXIT_CRITICAL();
 }
 
+void telemetry_update_thermistor_data(const float temps[4]) {
+    taskENTER_CRITICAL();
+    if (temps == NULL) {
+        tel_cache.sensor_status.status[TEL_SENSOR_THERMISTOR] = TEL_DEVICE_STATUS_BROKEN;
+    } else {
+        memcpy(tel_cache.thermistors.temps, temps, sizeof(tel_cache.thermistors.temps));
+        tel_cache.sensor_status.status[TEL_SENSOR_THERMISTOR] = TEL_DEVICE_STATUS_OK;
+    }
+    taskEXIT_CRITICAL();
+}
+
 void telemetry_update_adcs_data(const tel_adcs_data_t *adcs_data) {
     taskENTER_CRITICAL();
     tel_cache.adcs = *adcs_data;
@@ -433,6 +444,7 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
     put_uint32s(&w, downlink->command_timestamps, TEL_ARRAY_LEN(downlink->command_timestamps));
     serialize_mram(&w, &downlink->mram);
     serialize_os_errors(&w, &downlink->os_errors);
+    put_floats(&w, downlink->thermistors.temps, TEL_ARRAY_LEN(downlink->thermistors.temps));
 
     if (w.overflow || w.offset != TEL_DOWNLINK_USED_SIZE) {
         return true; // the fields don't fit in TELEMETRY_DOWNLINK_SIZE, or don't match the layout table in telemetry.h
