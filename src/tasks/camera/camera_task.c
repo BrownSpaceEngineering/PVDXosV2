@@ -10,6 +10,7 @@
 #include "semphr.h"
 #include "task_list.h"
 #include "telemetry/telemetry.h"
+#include "watchdog_task.h"
 
 static volatile bool stop_requested = false;
 static StaticSemaphore_t stop_ack_storage;
@@ -92,6 +93,12 @@ status_t camera_capture(void) {
     if (camera_stop_requested()) {
         return ERROR_TASK_DISABLED;
     }
+    // A disabled camera's driver calls are no-ops that return SUCCESS, which would report a capture that never happened
+    if (device_disabled(CAMERA_ID)) {
+        warning("camera: disabled by its device check, no picture taken\n");
+        telemetry_update_camera_data(ERROR_NOT_READY, (uint8_t)ARDUCAM_DEFAULT_RESOLUTION);
+        return ERROR_NOT_READY;
+    }
     // The camera sleeps between captures, and init_arducam_hardware() wakes it, so every capture starts with an init
     status_t status = init_arducam_hardware(ARDUCAM_DEFAULT_RESOLUTION);
     if (status != SUCCESS) {
@@ -129,7 +136,27 @@ void exec_command_camera(command_t *const p_cmd) {
                 p_cmd->result = ERROR_BAD_ARGS;
                 break;
             }
-            p_cmd->result = camera_capture();
+            for (uint32_t attempt = 1; attempt <= CAMERA_TASK_CAPTURE_ATTEMPTS; attempt++) {
+                p_cmd->result = camera_capture();
+                if (p_cmd->result == SUCCESS || p_cmd->result == ERROR_TASK_DISABLED) {
+                    break;
+                }
+                warning("camera: capture attempt %lu/%d failed (status=%d)\n", (unsigned long)attempt, CAMERA_TASK_CAPTURE_ATTEMPTS,
+                        p_cmd->result);
+                if (device_disabled(CAMERA_ID)) {
+                    break; // A failed attempt's device check disabled it; retrying would be a no-op
+                }
+                if (attempt < CAMERA_TASK_CAPTURE_ATTEMPTS) {
+                    // Each attempt can take seconds, and the main loop only checks in between commands
+                    watchdog_checkin(p_camera_task);
+                    os_delay_ms(CAMERA_TASK_RETRY_DELAY_MS);
+                }
+            }
+            if (p_cmd->result != SUCCESS && p_cmd->result != ERROR_TASK_DISABLED) {
+                // Counted as taken anyway (the display-off below reports it), so a camera that isn't working right now
+                // doesn't keep the satellite trying; the next picture comes once this one has been downlinked
+                warning("camera: every capture attempt failed, giving up on this picture\n");
+            }
             {
                 // The photo is of the display, so turn it off whether or not the capture worked
                 command_t display_off_cmd = get_display_off_command();

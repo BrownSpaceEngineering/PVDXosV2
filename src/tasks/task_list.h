@@ -9,7 +9,6 @@ extern pvdx_task_t *const p_watchdog_task;
 extern pvdx_task_t *const p_task_manager_task;
 extern pvdx_task_t *const p_adcs_task;
 extern pvdx_task_t *const p_display_task;
-extern pvdx_task_t *const p_heartbeat_task;
 extern pvdx_task_t *const p_cfdp_task;
 extern pvdx_task_t *const p_uhf_radio_task;
 extern pvdx_task_t *const p_fuel_gauge_task;

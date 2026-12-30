@@ -60,7 +60,7 @@ static const float MTQ_FULL_DUTY_CURRENT_A[3] = {0.156f, 0.156f, 0.104f};
 // MTQ_FULL_DUTY_CURRENT_A holds at this coil temperature. Above it, the copper coils' resistance rises by
 // MTQ_COIL_TEMP_COEFF_PER_C of its value per degree, so a full duty drives less current.
 // TODO(blocked on hardware team): the temperature MTQ_FULL_DUTY_CURRENT_A was measured at
-#define MTQ_REFERENCE_TEMP_C      20.0f
+#define MTQ_REFERENCE_TEMP_C      21.0f
 #define MTQ_COIL_TEMP_COEFF_PER_C 0.00393f
 
 // The same values as the uplinked and downlinked tel_adcs_opmode_t. body() runs every step in both; the mode is
@@ -649,7 +649,11 @@ status_t adcs_read_photodiodes(float *const photodiodes) {
     // The beacon's raw photodiode codes; a failed read keeps the last good ones
     telemetry_update_photodiode_data(codes);
 
-    // TODO(blocked on hardware team): confirm PHD_n is wired to PHOTODIODES[n], and that MIN/MAX_READING are in volts
+    // codes[n] is PHD_n, which is the PMB's photodiode n + 1: the boards number photodiodes from 1 and the code from 0.
+    // PMB PDn leaves on PMB J2 pin n, which meets compute board J13 pin n, which is PHD_(n-1) (PVDXdevref boards/
+    // adcs-pmb, compute-board/compute4layer). adcs-c numbers PHOTODIODES the same way (index 0 = physical pin 1), so
+    // codes[n] goes with PHOTODIODES[n] as is.
+    // TODO(blocked on hardware team): confirm that MIN/MAX_READING are in volts
     for (size_t i = 0; i < NUM_DIODES; i++) {
         photodiodes[i] = (float)codes[i] / PHD_ADC_FS * PHD_VREF_V;
     }

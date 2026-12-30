@@ -46,6 +46,7 @@ _|"""""|_|"""""|_|"""""|_|"""""|
 #define MRAM_FLAG_READY 0x80u
 #define MRAM_FLAG_ERRORS 0x3Au
 #define MRAM_READY_TIMEOUT_MS 20u
+#define MRAM_READY_QUICK_POLLS 20u // Status reads (~50 us each at 1 MHz) before falling back to 1 ms waits
 #define MRAM_SPI_CHUNK_SIZE 512u
 // Device page: in NOR page mode a WRITE wraps within one, so public writes never cross a page boundary.
 // Also the unit of majority voting in mram_read_bytes.
@@ -135,6 +136,17 @@ static bool mram_read_register(uint8_t mram, uint8_t cmd, uint8_t *value) {
 }
 
 static bool mram_wait_ready(uint8_t mram) {
+    // WIP is only set for a very short time after a write (datasheet: writes are very fast), so check a few times before
+    // waiting a whole millisecond between checks
+    for (unsigned int quick = 0; quick < MRAM_READY_QUICK_POLLS; quick++) {
+        uint8_t status = 0;
+        if (!mram_read_register(mram, CMD_RDSR, &status)) {
+            return false;
+        }
+        if ((status & MRAM_STATUS_WIP) == 0u) {
+            return true;
+        }
+    }
     for (unsigned int elapsed = 0; elapsed < MRAM_READY_TIMEOUT_MS; elapsed++) {
         uint8_t status = 0;
         if (!mram_read_register(mram, CMD_RDSR, &status)) {

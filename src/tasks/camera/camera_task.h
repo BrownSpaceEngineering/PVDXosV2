@@ -5,6 +5,11 @@
 
 #define CAMERA_TASK_STACK_SIZE 1024 // Stack size in words
 
+// A capture command tries this many times before giving up (see exec_command_camera()). STATE_PICTURE_CAPTURE's
+// PICTURE_CAPTURE_TIMEOUT_MS (states.h) must cover all of them
+#define CAMERA_TASK_CAPTURE_ATTEMPTS 3
+#define CAMERA_TASK_RETRY_DELAY_MS 250 // Between attempts, so a camera that just failed gets a moment before its next init
+
 // Keep the TCB above the downward-growing stack, as with the other tasks.
 typedef struct {
     StackType_t overflow_buffer[TASK_STACK_OVERFLOW_PADDING];

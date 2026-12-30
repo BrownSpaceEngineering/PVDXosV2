@@ -120,7 +120,11 @@ bool spp_packet_parse(spp_packet_view_t *view, uint8_t *data, uint32_t len) {
         // Each integer most significant octet first
         const uint8_t *sh = &data[SPP_PRIMARY_HEADER_SIZE];
         view->secondary_header.timestamp = ((uint32_t)sh[0] << 24) | ((uint32_t)sh[1] << 16) | ((uint32_t)sh[2] << 8) | sh[3];
-        view->secondary_header.boot_timestamp = ((uint32_t)sh[4] << 24) | ((uint32_t)sh[5] << 16) | ((uint32_t)sh[6] << 8) | sh[7];
+        if (ph->packet_type == SPP_PACKET_TYPE_REQUESTING) {
+            memcpy(view->secondary_header.password, &sh[4], SPP_SECONDARY_HEADER_PASSWORD_SIZE);
+        } else {
+            view->secondary_header.boot_timestamp = ((uint32_t)sh[4] << 24) | ((uint32_t)sh[5] << 16) | ((uint32_t)sh[6] << 8) | sh[7];
+        }
         memcpy(view->secondary_header.callsign, &sh[8], SPP_SECONDARY_HEADER_CALLSIGN_SIZE);
     }
 
@@ -176,10 +180,14 @@ bool spp_packet_serialize(const spp_primary_packet_header_t *primary, const spp_
         sh[1] = (secondary->timestamp >> 16) & 0xFF;
         sh[2] = (secondary->timestamp >> 8) & 0xFF;
         sh[3] = secondary->timestamp & 0xFF;
-        sh[4] = secondary->boot_timestamp >> 24;
-        sh[5] = (secondary->boot_timestamp >> 16) & 0xFF;
-        sh[6] = (secondary->boot_timestamp >> 8) & 0xFF;
-        sh[7] = secondary->boot_timestamp & 0xFF;
+        if (primary->packet_type == SPP_PACKET_TYPE_REQUESTING) {
+            memcpy(&sh[4], secondary->password, SPP_SECONDARY_HEADER_PASSWORD_SIZE);
+        } else {
+            sh[4] = secondary->boot_timestamp >> 24;
+            sh[5] = (secondary->boot_timestamp >> 16) & 0xFF;
+            sh[6] = (secondary->boot_timestamp >> 8) & 0xFF;
+            sh[7] = secondary->boot_timestamp & 0xFF;
+        }
         memcpy(&sh[8], secondary->callsign, SPP_SECONDARY_HEADER_CALLSIGN_SIZE);
         offset += SPP_SECONDARY_HEADER_SIZE;
     }

@@ -19,7 +19,6 @@
 #include "logging.h"
 #include "state_machine.h"
 
-#define MRAM_CHIP_COUNT 3u
 #define MRAM_PAGE_BYTES 256u // The driver's voting unit: mram_read_bytes() sizes must be a multiple of it
 
 _Static_assert(MRAM_OS_ADDR + MRAM_OS_SIZE <= MRAM_OS_START, "PVDXos regions must start after the golden copies");
@@ -164,6 +163,33 @@ bool mram_region_write(mram_region_t region, uint32_t offset, const void *data, 
     bool success = !mram_write_bytes(address, data, size);
     unlock(locked);
     return success;
+}
+
+// Chip by chip rather than through mram_write_bytes(), so that the result says which chips were wiped
+mram_status_t mram_region_erase(mram_region_t region) {
+    static const uint8_t zeros[MRAM_PAGE_BYTES] = {0};
+    static uint8_t read_back[MRAM_PAGE_BYTES];
+    mram_status_t result = 0;
+    uint32_t address;
+    if (region >= MRAM_REGION_COUNT || !region_address(region, 0, regions[region].size, &address)) {
+        for (uint8_t mram = 1; mram <= MRAM_CHIP_COUNT; mram++) {
+            set_mram_state(&result, mram, MRAM_STATE_FAILED);
+        }
+        return result;
+    }
+
+    bool locked = lock();
+    for (uint8_t mram = 1; mram <= MRAM_CHIP_COUNT; mram++) {
+        bool erased = true;
+        for (uint32_t offset = 0; erased && offset < regions[region].size; offset += MRAM_PAGE_BYTES) {
+            uint32_t chunk = regions[region].size - offset < MRAM_PAGE_BYTES ? regions[region].size - offset : MRAM_PAGE_BYTES;
+            erased = !mram_write_module(mram, address + offset, zeros, chunk) &&
+                !mram_read_module(mram, address + offset, read_back, chunk) && memcmp(read_back, zeros, chunk) == 0;
+        }
+        set_mram_state(&result, mram, erased ? MRAM_STATE_OK : MRAM_STATE_FAILED);
+    }
+    unlock(locked);
+    return result;
 }
 
 // Like the bootloader's mram_read_verified(), but never writes back: only the bootloader's MRAM refresh writes the copy

@@ -47,8 +47,7 @@ gauges, PMB) until the sensor is reset or power-cycled.
 `init_arducam_hardware()` wakes the camera if it was asleep (waiting
 `ARDUCAM_WAKE_DELAY_MS`, as the datasheet gives no wake time), reinitializes the
 sensor, then waits `ARDUCAM_EXPOSURE_SETTLE_MS` for auto-exposure, without which
-captures come out black. The startup check and the burn-sequence picture also
-put the camera to sleep when they finish, so it sleeps from boot onward, and
+captures come out black. The startup check also puts the camera to sleep when it finishes, so it sleeps from boot onward, and
 because every capture ends asleep, disabling the task leaves it asleep. On
 hardware, sleeping and waking leaves the I2C bus working and captures normal
 800x600 JPEGs; the current savings have not been measured.

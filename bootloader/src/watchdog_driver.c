@@ -120,8 +120,15 @@ int32_t watchdog_disable(void) {
  * 
  * \param p_watchdog Pointer to a watchdog timer hardware instance
  */
+// The WDT runs from the 1.024 kHz ULP clock, so a CLEAR write takes a few ms to synchronize, and
+// watchdog_set_clear_register() waits for it with interrupts off. A pet needn't wait: if one is still synchronizing it
+// already counts, and otherwise the write is enough. Waiting made every pet a ~3 ms stall, and the MRAM driver pets
+// per page, so an 8 KB MRAM record took ~5 s (long enough for tasks waiting on it to miss their watchdog check-ins).
 void watchdog_pet(void) {
-    watchdog_set_clear_register(WDT_CLEAR_CLEAR_KEY);
+    if (p_watchdog->SYNCBUSY.reg & WDT_SYNCBUSY_CLEAR) {
+        return;
+    }
+    p_watchdog->CLEAR.reg = WDT_CLEAR_CLEAR_KEY;
 }
 
 void watchdog_feed(volatile Wdt *const watchdog_instance) {

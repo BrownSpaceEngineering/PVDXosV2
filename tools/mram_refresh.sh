@@ -91,7 +91,8 @@ status)
   echo "  refresh result:        $(( (w1 >> 24) & 0xFF )) (0 none, 1 ok, 2 no MRAM, 3 bad flash, 4 write failed, 5 module lost)"
   echo "  refresh blocks copied: $(( (w4 >> 16) & 0xFFFF ))"
   echo "  refresh fail address:  0x$(w 20) (flash address if 'bad flash', MRAM address if 'write failed')"
-  echo "  repair result:         $(( w2 & 0xFF )) (0 not run, 1 no MRAM, 2 header read failed, 3 no golden image, 4 done)"
+  echo "  repair result:         $(( w2 & 0xFF )) (0 not run, 1 no MRAM, 2 header read failed, 3 no golden image, 4 done," \
+       "5 disabled, 6 NVM timeout, 7 skipped after two NVM timeouts in a row)"
   echo "  repair blocks:         $(( (w2 >> 16) & 0xFFFF )) checked, $(( w3 & 0xFFFF )) repaired," \
        "$(( (w3 >> 16) & 0xFFFF )) bad MRAM copy, $(( w4 & 0xFFFF )) program failures"
   echo "  header row:            $(( (w2 >> 8) & 0xFF )) (0 ok, 1 rewritten, 2 rewrite failed)"
@@ -101,6 +102,8 @@ status)
   echo "  blocks flagged:        0x$(w 36)$(w 32) (bit n = app block n: bad CRC or ECC error)"
   echo "  blocks unfixed:        0x$(w 44)$(w 40) (bit n = app block n still wrong at OS start)"
   echo "  MRAM scrubs:           $(( 16#$(w 48) & 0xFFFF )) (verified reads written back because a replica disagreed)"
+  echo "  NVM timeout mark:      $(w 56) ($(printf '%08X' "$(define NVM_TIMEOUT_MARK_RETRY)") = next boot retries the repair," \
+       "$(printf '%08X' "$(define NVM_TIMEOUT_MARK_SKIP)") = next boot skips it once)"
   ;;
 *)
   echo "usage: $0 request|cancel|status"; exit 1 ;;

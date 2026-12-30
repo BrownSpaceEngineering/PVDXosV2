@@ -15,6 +15,11 @@ EXCLUDE_PATHS := $(PVDXOS_DIR)/src/libraries/adcs \
 				 $(PVDXOS_DIR)/src/linalg/LinearAlgebra/kf.c \
 				 $(PVDXOS_DIR)/src/tests/test_linalg.c \
 
+# The tests are only compiled into `make test` builds: dev, release and every other build leave src/tests out entirely
+ifeq ($(filter test,$(MAKECMDGOALS)),)
+    EXCLUDE_PATHS += $(PVDXOS_DIR)/src/tests
+endif
+
 # generate flags to pass to find to exclude paths from above
 EXCLUDE_FLAGS := $(foreach dir,$(EXCLUDE_PATHS),-not -path "$(dir)/*")
 
@@ -60,11 +65,32 @@ ifneq ($(NO_MRAM),)
     BUILD_TAGS += no_mram
 endif
 
+# `make dev BEACON_1MIN=1` (also `test` and `release`, and from the top-level Makefile) beacons every minute instead of
+# every 10 minutes (UHF_BEACON_PERIOD_MS in tasks/uhf_radio/uhf_radio_task.h), for the bench.
+ifeq ($(BEACON_1MIN),1)
+    CFLAGS += -DBEACON_1MIN
+    BUILD_TAGS += beacon_1min
+endif
+
 # `make dev FLAT_SAT=1` (also `test` and `release`, and from the top-level Makefile) builds for the flat sat, whose
 # hardware differs from the flight boards (e.g. the PVD DAC divider resistors in drivers/pmb/pvd_dac.h).
 ifeq ($(FLAT_SAT),1)
     CFLAGS += -DFLAT_SAT
     BUILD_TAGS += flat_sat
+endif
+
+# `make dev WIPE_BURN_RECORD=1` (or `release`, and from the top-level Makefile) builds the pre-flight wipe: right after
+# MRAM init it zeroes the burn record region (the burn and reflash records) on all three MRAM chips, logs the
+# result for each chip, and idles forever without starting the OS. See "Before flight" in README.md.
+ifeq ($(WIPE_BURN_RECORD),1)
+    ifneq ($(filter test,$(MAKECMDGOALS)),)
+        $(error WIPE_BURN_RECORD can't be used for a test build: it never reaches the tests)
+    endif
+    ifneq ($(NO_MRAM),)
+        $(error WIPE_BURN_RECORD can't be used with NO_MRAM: it wipes MRAM)
+    endif
+    CFLAGS += -DWIPE_BURN_RECORD
+    BUILD_TAGS += wipe_burn_record
 endif
 
 # Map src/foo/bar.c -> build/foo/bar.o so artifacts don't clutter src
@@ -143,7 +169,7 @@ CFLAGS += -Wno-unused-parameter #Because some ASF functions have unused paramete
 
 # Tests that `make test` can build individually. Each NAME is guarded by #ifdef TEST_NAME in src/tests
 # Keep this list in sync with src/tests/test.h
-TEST_NAMES := SPP LINALG CFDP USLP PMB TELEMETRY UPLINK FLOAT PUSP STATES SBAND MRAM
+TEST_NAMES := SPP LINALG CFDP USLP PMB TELEMETRY UPLINK FLOAT PUSP STATES SBAND MRAM JPEG
 
 # `make test TESTS="spp cfdp"` builds only those tests by passing -DTEST_SPP -DTEST_CFDP.
 # Leaving TESTS empty builds the default tests; destructive hardware MRAM tests are opt-in only.
@@ -234,7 +260,9 @@ dev:
 	&& echo " --- Finished Building PVDXos --- " \
 	&& echo " ---  THIS IS THE DEV BUILD! --- " \
 	&& $(if $(filter plant_sim,$(BUILD_TAGS)),echo " ---  ADCS RUNS ON THE PLANT SIM (PLANT_SIM=1)  --- " &&,) \
+	$(if $(filter beacon_1min,$(BUILD_TAGS)),echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- " &&,) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- " &&,) \
+	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- " &&,) \
 	$(if $(filter no_mram,$(BUILD_TAGS)),echo " ---  MRAM IS COMPILED OUT (NO_MRAM=1)  --- ",true)
 
 release: clean #Might as well clean before compiling the release build
@@ -244,8 +272,10 @@ release: clean #Might as well clean before compiling the release build
 	@cp -f ../ASF/gcc/PVDXos.bin ./ \
 	&& cp -f ../ASF/gcc/PVDXos.elf ./ \
 	&& echo " ---  Finished Building PVDXos  --- " \
+	$(if $(filter beacon_1min,$(BUILD_TAGS)),&& echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- ",) \
 	&& echo " --- THIS IS THE RELEASE BUILD! --- " \
-	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",)
+	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",) \
+	$(if $(filter wipe_burn_record,$(BUILD_TAGS)),&& echo " ---  WIPES THE BURN RECORD AND NEVER STARTS THE OS (WIPE_BURN_RECORD=1)  --- ",)
 
 # The selected tests are part of the build type, so changing TESTS forces a rebuild
 test:
@@ -256,6 +286,7 @@ test:
 	&& cp -f ../ASF/gcc/PVDXos.bin ./ \
 	&& echo " ---   Finished Building PVDXos   --- " \
 	&& echo " --- THIS IS THE UNIT TEST BUILD! --- " \
+	$(if $(filter beacon_1min,$(BUILD_TAGS)),&& echo " ---  BEACONS EVERY MINUTE (BEACON_1MIN=1)  --- ",) \
 	$(if $(filter flat_sat,$(BUILD_TAGS)),&& echo " ---  BUILT FOR THE FLAT SAT (FLAT_SAT=1)  --- ",)
 
 # Clean target

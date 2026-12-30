@@ -25,7 +25,6 @@ typedef enum { // preliminary contents; still under discussion
     STATE_SBAND_PASS,
     STATE_UHF_PASS,
     STATE_REFLASH,
-    // STATE_FAKE_HEARTBEAT, // EXAMPLE ONLY: not a real PVDX state; disabled, IDLE no longer goes here
     NUM_STATES
 } state_id_t;
 
@@ -43,6 +42,16 @@ typedef enum {
 /** TODO: Finalize high power override duration. */
 // Duration of a FORCE_HIGH override in milliseconds before returning to AUTO.
 #define POWER_FORCE_HIGH_DURATION_MS (1000u * 60u * 12u) // 12 minutes
+
+// Transition thresholds used by states.c (here so that the state machine tests use the same values)
+#define LOW_BATTERY_LEVEL 0.25       // Below 25% charge, go to low power
+#define RECOVERED_BATTERY_LEVEL 0.26 // Above 26% charge, leave low power
+#define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
+#define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
+#define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
+// Give up on a picture whose display/camera/display-off sequence hasn't finished (a command was lost, say). Covers
+// display setup plus every camera attempt (CAMERA_TASK_CAPTURE_ATTEMPTS) with a wide margin
+#define PICTURE_CAPTURE_TIMEOUT_MS 60000
 
 typedef struct { // preliminary contents; still under discussion
     bool in_sunlight;

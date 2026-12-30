@@ -9,6 +9,7 @@
  * Defne Doken, Aidan Wang, Jai Garg, Alex Khosrowshahi, Zach Mahan, Aanya K Agrawal
  */
 
+#include "burn/burn.h"
 #include "libraries/cmd_dispatcher/cmd_dispatcher.h"
 #include "task_manager_task.h"
 #include "watchdog_task.h"
@@ -77,6 +78,9 @@ void main_task_manager(void *pvParameters) {
 
         // Move to a new state if the current state's transition function asks for one
         state_machine_check_transition();
+
+        // Keep the burn wire's mission clock, and run its 30 h burn
+        burn_tick();
 
         // Check in with the watchdog task
         if (should_checkin(current_task)) {

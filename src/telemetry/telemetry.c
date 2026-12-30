@@ -59,6 +59,11 @@ static void put_uint32(tel_writer_t *w, uint32_t value) {
     }
 }
 
+static void put_uint64(tel_writer_t *w, uint64_t value) {
+    put_uint32(w, (uint32_t)(value >> 32));
+    put_uint32(w, (uint32_t)value);
+}
+
 static void put_float(tel_writer_t *w, float value) {
     uint32_t bits;
     memcpy(&bits, &value, sizeof(bits));
@@ -112,6 +117,13 @@ static tel_downlink_t tel_cache = {.gyro.health = TEL_DEVICE_STATUS_DISABLED,
                                    .display_health = TEL_DEVICE_STATUS_DISABLED,
                                    .uhf_health = TEL_DEVICE_STATUS_DISABLED,
                                    .sband.health = TEL_DEVICE_STATUS_DISABLED};
+
+static void serialize_boot(tel_writer_t *w, const tel_boot_data_t *boot) {
+    put_uint8(w, boot->stage2_slot);
+    put_uint8(w, boot->repair);
+    put_uint64(w, boot->blocks_flagged);
+    put_uint64(w, boot->blocks_unfixed);
+}
 
 static void serialize_magnetometer(tel_writer_t *w, const tel_magnetometer_data_t *mag) {
     put_uint8(w, mag->revid_register);
@@ -194,9 +206,9 @@ void telemetry_collect(tel_downlink_t *downlink) {
     taskEXIT_CRITICAL();
 }
 
-void telemetry_update_last_bootloader(uint8_t bootloader) {
+void telemetry_update_boot_data(const tel_boot_data_t *boot) {
     taskENTER_CRITICAL();
-    tel_cache.last_bootloader = bootloader;
+    tel_cache.boot = *boot;
     taskEXIT_CRITICAL();
 }
 
@@ -403,7 +415,7 @@ bool telemetry_downlink_serialize(const tel_downlink_t *downlink, uint8_t *buf, 
     tel_writer_t w = {.buf = buf, .size = TELEMETRY_DOWNLINK_SIZE};
 
     // No SPP headers or timestamps here: uhf_beacon_prepare() wraps this in an SPP packet, whose secondary header has them
-    put_uint8(&w, downlink->last_bootloader);
+    serialize_boot(&w, &downlink->boot);
     serialize_magnetometer(&w, &downlink->magnetometer);
     put_floats(&w, downlink->magnetorquer.duty, TEL_ARRAY_LEN(downlink->magnetorquer.duty));
     put_uint16s(&w, downlink->photodiode.raw_readings, TEL_ARRAY_LEN(downlink->photodiode.raw_readings));

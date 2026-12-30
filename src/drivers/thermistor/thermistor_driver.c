@@ -1,7 +1,8 @@
 /**
  * thermistor_driver.c
  *
- * Four NTC thermistors on ADC1 + two heater enable lines held between HEATER_ON_C and HEATER_OFF_C.
+ * Four NTC thermistors on ADC1 + two heater enable lines, switched together to hold the thermistors' average
+ * between HEATER_ON_C and HEATER_OFF_C.
  * See thermistor_driver.h for the wiring and model overview.
  */
 
@@ -17,16 +18,15 @@
 // Thermistor index -> ADC1 positive-input (MUXPOS AINx) value: THERM_0..3 = PB04, PB05, PB06, PB07.
 static const uint8_t THERM_AIN[THERM_COUNT] = {6, 7, 8, 9};
 
-// Heater index -> enable GPIO, and the two thermistors that govern it.
+// Heater index -> enable GPIO.
 static const uint32_t HEATER_PIN[THERM_HEATER_COUNT] = {HEATER_CTRL_1, HEATER_CTRL_2};
-static const uint8_t HEATER_THERMS[THERM_HEATER_COUNT][2] = {{0, 1}, {2, 3}};
 
 // Heaters are active-high enables (pin high = heater on).
 #define HEATER_ON_LEVEL  true
 #define HEATER_OFF_LEVEL false
 
-// Persisted heater state (needed for hysteresis across the dead band).
-static bool heater_on[THERM_HEATER_COUNT] = {false, false};
+// Persisted heater state (needed for hysteresis across the dead band). The heaters always switch together.
+static bool heaters_on = false;
 
 // Node-voltage thresholds for HEATER_ON_C / HEATER_OFF_C, computed in init_thermistors(). Until then they sit
 // above any possible reading, so heater_control_update() can only turn heaters off.
@@ -102,8 +102,8 @@ status_t init_thermistors(void) {
         gpio_set_pin_function(HEATER_PIN[h], GPIO_PIN_FUNCTION_OFF);
         gpio_set_pin_direction(HEATER_PIN[h], GPIO_DIRECTION_OUT);
         gpio_set_pin_level(HEATER_PIN[h], HEATER_OFF_LEVEL);
-        heater_on[h] = false;
     }
+    heaters_on = false;
 
     return SUCCESS;
 }
@@ -216,10 +216,9 @@ static float therm_median(const float *v, uint8_t n) {
 // ---------------------- Heater control ----------------------
 
 void heater_control_update(const uint16_t codes[THERM_COUNT]) {
-    // Per THERMISTOR_FAULT_PLAN.md: (1) take all four readings, apply the electrical guard, then flag
-    // consensus outliers; (2) replace a broken sensor with its pair partner, or - when both
-    // of a pair are broken - with the four-way consensus of the remaining good sensors.
-    // Control still runs on the ADC node voltage (higher voltage = colder on this divider).
+    // (1) Take all four readings, apply the electrical guard, then flag consensus outliers. (2) Control both heaters
+    // together on the average of the sensors still good. Control runs on the ADC node voltage (higher voltage = colder
+    // on this divider).
     float volts[THERM_COUNT];
     bool good[THERM_COUNT];
     float valid_v[THERM_COUNT];
@@ -247,7 +246,7 @@ void heater_control_update(const uint16_t codes[THERM_COUNT]) {
         }
     }
 
-    // Four-way consensus (mean of all good sensors): the fallback when a whole pair is dead.
+    // ---- (2) Both heaters on the average of the good sensors ----
     float good_sum = 0.0f;
     uint8_t n_good = 0;
     for (uint8_t i = 0; i < THERM_COUNT; i++) {
@@ -256,44 +255,22 @@ void heater_control_update(const uint16_t codes[THERM_COUNT]) {
             n_good++;
         }
     }
-    float consensus_v = (n_good > 0) ? good_sum / (float)n_good : 0.0f;
 
-    // ---- (2) Per-heater control with pair-partner / consensus replacement ----
+    if (n_good > 0) {
+        const float avg_v = good_sum / (float)n_good;
+        // Hysteresis: switch only on crossing a threshold, hold the current state in between.
+        if (avg_v >= heater_on_v) {
+            heaters_on = true; // at or below HEATER_ON_C
+        } else if (avg_v <= heater_off_v) {
+            heaters_on = false; // at or above HEATER_OFF_C
+        }
+    } else {
+        // All four sensors invalid: nothing to average. Hold the last-good state.
+        warning("heaters: no valid thermistors - holding last state (%s)\n", heaters_on ? "ON" : "OFF");
+    }
+
     for (uint8_t h = 0; h < THERM_HEATER_COUNT; h++) {
-        uint8_t a = HEATER_THERMS[h][0];
-        uint8_t b = HEATER_THERMS[h][1];
-
-        bool have = false;
-        float ctrl = 0.0f;
-        if (good[a] && good[b]) {
-            ctrl = fmaxf(volts[a], volts[b]); // coldest valid of the pair
-            have = true;
-        } else if (good[a]) {
-            ctrl = volts[a]; // pair partner stands in for the broken one
-            have = true;
-        } else if (good[b]) {
-            ctrl = volts[b]; // pair partner stands in for the broken one
-            have = true;
-        } else if (n_good > 0) {
-            ctrl = consensus_v; // whole pair broken -> four-way consensus
-            have = true;
-            warning("heater %u: both pair thermistors broken - using consensus\n", h + 1);
-        }
-
-        if (have) {
-            // Hysteresis: switch only on crossing a threshold, hold the current state in between.
-            if (ctrl >= heater_on_v) {
-                heater_on[h] = true; // at or below HEATER_ON_C
-            } else if (ctrl <= heater_off_v) {
-                heater_on[h] = false; // at or above HEATER_OFF_C
-            }
-        } else {
-            // All four sensors invalid: no consensus available. Hold the last-good state.
-            warning("heater %u: no valid thermistors - holding last state (%s)\n", h + 1,
-                    heater_on[h] ? "ON" : "OFF");
-        }
-
-        gpio_set_pin_level(HEATER_PIN[h], heater_on[h] ? HEATER_ON_LEVEL : HEATER_OFF_LEVEL);
+        gpio_set_pin_level(HEATER_PIN[h], heaters_on ? HEATER_ON_LEVEL : HEATER_OFF_LEVEL);
     }
 }
 
@@ -301,5 +278,5 @@ bool heater_is_on(uint8_t heater) {
     if (heater >= THERM_HEATER_COUNT) {
         return false;
     }
-    return heater_on[heater];
+    return heaters_on;
 }

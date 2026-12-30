@@ -251,10 +251,6 @@ bool check_mram(void) {
 
 bool check_camera(void) {
     bool okay = init_arducam_hardware(ARDUCAM_DEFAULT_RESOLUTION) == SUCCESS;
-#if defined(BURN_SEQUENCE) && defined(BURN_SEQUENCE_CAMERA_CHECK_CAPTURE)
-    // main.c configures RTT channel 2 before the device checks in the burn sequence
-    okay = okay && capture_rtt() == SUCCESS;
-#endif
     // Nothing uses the camera again until a capture, which wakes it
     arducam_sleep();
     return okay;
@@ -398,8 +394,8 @@ bool check_photodiodes(void) {
 
 // Thermistors + heaters: runs the driver init (ADC1 setup, both heater enables driven off), then reads each
 // thermistor and warns unless it gives a non-railed ADC code (a railed code means an open or shorted divider) and a
-// plausible temperature. Passes while at least one thermistor reads: heater_control_update() already stands a pair
-// partner or the consensus in for a broken one, so only losing all four disables the thermistors. The heaters are
+// plausible temperature. Passes while at least one thermistor reads: heater_control_update() averages the ones still
+// good and leaves a broken one out, so only losing all four disables the thermistors. The heaters are
 // left off: they have no feedback the MCU can read, and switching them on is actuation, so the check only confirms
 // their enables were driven off.
 #define THERM_CHECK_MIN_C -40.0f

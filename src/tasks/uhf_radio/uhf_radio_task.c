@@ -20,6 +20,7 @@
 #include "tasks/adcs/adcs_task.h"
 #include "tasks/cfdp/cfdp_task.h"
 #include "telemetry/telemetry.h"
+#include "uplink_password.h"
 
 #define AT86_RF_IRQ_WAKEUP (1u << 0)
 #define AT86_RF_IRQ_TRXRDY (1u << 1)
@@ -65,8 +66,11 @@ static bool heard_ground;
 
 static bool uhf_send_frame_blocking(const uint8_t *frame, size_t len, const char *what);
 
-// Ground station callsign, checked against the SPP secondary header of every uplinked packet that has one
-static const uint8_t ground_callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE] = {'b', 's', 'e', 'g', 'n', 'd'};
+_Static_assert(SPP_SECONDARY_HEADER_CALLSIGN_SIZE == CALLSIGN_LENGTH, "SPP callsign field must fit GROUND_CALLSIGN");
+
+// Checked along with the callsign. Never log it
+static const uint8_t uplink_password[] = UPLINK_PASSWORD;
+_Static_assert(sizeof(uplink_password) == SPP_SECONDARY_HEADER_PASSWORD_SIZE, "UPLINK_PASSWORD must be 4 bytes");
 
 /**
  * Sets up IRQs for the At86
@@ -209,13 +213,24 @@ static void uhf_rx_classify(uhf_rx_t *out) {
         return;
     }
 
+    // The ground station's callsign is in the secondary header, so a packet without one can't be from the ground station
+    if (!packet_view.header.secondary_header_flag) {
+        warning("Radio: dropping space packet without a secondary header\n");
+        return;
+    }
+
     // data_length also counts the secondary header, which spp_packet_parse has already checked fits in the packet
     size_t len = (size_t)packet_view.header.data_length + 1;
     if (packet_view.header.secondary_header_flag) {
         len -= SPP_SECONDARY_HEADER_SIZE;
 
-        if (memcmp(packet_view.secondary_header.callsign, ground_callsign, sizeof(ground_callsign)) != 0) {
+        if (memcmp(packet_view.secondary_header.callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) != 0) {
             warning("Radio: dropping space packet with non-ground station callsign\n");
+            return;
+        }
+
+        if (memcmp(packet_view.secondary_header.password, uplink_password, sizeof(uplink_password)) != 0) {
+            warning("Radio: dropping space packet with the wrong password\n");
             return;
         }
 
@@ -660,14 +675,14 @@ int change_at86_config(struct at86rf215 *h, at86_config_t config) {
             bb_conf.fsk.srate = AT86RF215_FSK_SRATE_50;
             bb_conf.fsk.preamble_length = 8;
             bb_conf.fsk.pdtm = 1;
-            bb_conf.fsk.fecs = AT86RF215_FSK_FEC_RSC;
+            bb_conf.fsk.fecs = AT86RF215_FSK_FEC_NRNSC;
             bb_conf.fsk.fecie = 0;
             bb_conf.fsk.rxo = AT86RF215_FSK_RXO_DISABLED;
             bb_conf.fsk.sfd32 = 0;
             bb_conf.fsk.sfdq = 1;
             bb_conf.fsk.sfd = 0; // Transmit with sfd0
-            bb_conf.fsk.csfd0 = AT86RF215_SFD_UNCODED_RAW;
-            bb_conf.fsk.csfd1 = AT86RF215_SFD_UNCODED_RAW;
+            bb_conf.fsk.csfd0 = AT86RF215_SFD_CODED_RAW;
+            bb_conf.fsk.csfd1 = AT86RF215_SFD_CODED_RAW;
             bb_conf.fsk.rawrbit = 1;
             bb_conf.fsk.fskrrxf = UHF_RX_FRAME_LEN;
             bb_conf.fsk.sfd0 = 0x7209;
@@ -893,7 +908,7 @@ static bool uhf_send_frame_quiet(const uint8_t *frame, size_t len, const char *w
  * Sends one prepared frame: TXPREP, send, poll until the frame is out. Leaves the radio in TXPREP. Refuses while
  * transmit is disabled. The magnetorquers are off for the whole frame: mtq_quiet_begin() switches them off and waits
  * for their current to decay (MTQ_DECAY_MS after the last one switched off), and ADCS can't switch them on again until
- * mtq_quiet_end(). Not for the burn sequence's beacons, which go out before the scheduler starts.
+ * mtq_quiet_end().
  *
  * \param what names the frame in warnings
  * \return true if the frame was sent within UHF_TX_TIMEOUT_MS (failures are logged)

@@ -10,9 +10,12 @@
 
 #include "ccsds/radio_routing.h"
 
+#include <string.h>
+
 #include "ccsds/uslp.h"
 #include "cfdp_task.h"
 #include "checks/device_checks.h"
+#include "drivers/magnetorquer/magnetorquer_driver.h"
 #include "drivers/stxg2/stxg2.h"
 #include "logging.h"
 #include "queue.h"
@@ -78,6 +81,7 @@ static uint32_t sband_pass = 0;         // Pass sband_state belongs to
 static TickType_t sband_retry_at = 0;   // When SBAND_FAILED tries again
 static bool sband_failure = false;      // For radio_sband_take_failure()
 static bool sband_powered = false;      // SBAND_EN may be high: set from the start of a bring-up until stxg2_power_off()
+static bool sband_mtq_quiet = false;    // An mtq_quiet_begin() that sband_power_off() has to end
 static uint32_t sband_last_tx_time = 0; // UTC of the last frame written, for telemetry. 0 if none or UTC wasn't known
 
 /**
@@ -125,12 +129,11 @@ bool spp_wrap(const radio_queue_item_t *it, uint8_t *buf, size_t buf_size, size_
         boot_time = 0;
     }
 
-    // TODO(temp): placeholder callsign. Transmitting on UHF needs the real callsign before flight
     spp_secondary_packet_header_t secondary_header = {
         .timestamp = unix_time,
         .boot_timestamp = boot_time,
-        .callsign = {'B', 'S', 'E', 'B', 'S', 'E'}, // TODO(temp): real callsign
     };
+    memcpy(secondary_header.callsign, SAT_CALLSIGN, SPP_SECONDARY_HEADER_CALLSIGN_SIZE);
 
     return spp_packet_serialize(&primary_header, &secondary_header, it->data, it->len, buf, buf_size, packet_len);
 }
@@ -156,6 +159,11 @@ static void sband_power_off(void) {
         sband_powered = false;
     }
     sband_state = SBAND_OFF;
+    // After the power off, so the magnetorquers stay off until the transmitter is
+    if (sband_mtq_quiet) {
+        mtq_quiet_end();
+        sband_mtq_quiet = false;
+    }
 }
 
 // Shuts the stream down after a failure. Sends fail until the retry
@@ -291,6 +299,11 @@ void radio_sband_service(const radio_link_view_t *view) {
     sband_powered = true;
     status_t result = stxg2_init_step(sband_step);
     if (result == SUCCESS) {
+        // The STXG2 transmits from the end of stxg2_stream_begin() until it's powered off. The magnetorquers are off for
+        // all of it: mtq_quiet_begin() switches them off and waits for their current to decay (5 tau) before the radio
+        // goes to transmit mode, and ADCS can't switch them on again until sband_power_off()
+        mtq_quiet_begin();
+        sband_mtq_quiet = true;
         result = stxg2_stream_begin(SBAND_FREQ_KHZ, SBAND_SYM_RATE_KSPS, SBAND_MODCOD, SBAND_POWER_DBM, sband_step);
     }
     if (result != SUCCESS) {

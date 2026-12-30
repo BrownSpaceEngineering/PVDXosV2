@@ -104,6 +104,27 @@ void kick_watchdog(void) {
 }
 
 /**
+ * \fn ensure_watchdog_enabled
+ *
+ * \brief Turns the hardware watchdog on if the bootloader didn't. Stage 2 always enables it, but when every stage-2
+ *      copy fails its CRC, stage 1 starts the OS directly and the watchdog is still off from reset.
+ *
+ * \returns true if the watchdog was off and has been turned on here
+ */
+bool ensure_watchdog_enabled(void) {
+    if (hri_wdt_get_CTRLA_ENABLE_bit(WDT) || hri_wdt_get_CTRLA_ALWAYSON_bit(WDT)) {
+        return false;
+    }
+    // When ASF's WDT_0_init() finds the watchdog off, it sets the period to CONF_WDT_PER (8 cycles, about 8 ms), so set
+    // the same 16 s period as stage 2's watchdog_setup() before turning it on. The early-warning interrupt stays off:
+    // PVDXos's WDT_Handler doesn't clear it.
+    watchdog_set_period(WDT_CONFIG_PER_CYC16384);
+    watchdog_enable();
+    watchdog_pet();
+    return true;
+}
+
+/**
  * \fn get_watchdog_checkin_command
  *
  * \brief Given a pointer to a `pvdx_task_t` struct, returns a command to

@@ -87,8 +87,7 @@ static flash_ecc_t flash_ecc_check(uint32_t address, uint32_t size) {
     }
 
     boot_record->ecc_last_err = eccerr;
-    uint32_t error_address = (eccerr & NVMCTRL_ECCERR_ADDR_Msk) >> NVMCTRL_ECCERR_ADDR_Pos;
-    if (error_address - address >= size) { // Unsigned: also catches addresses below the range.
+    if (!flash_ecc_error_in_range(eccerr, address, size)) {
         return FLASH_ECC_NONE;
     }
     return (eccerr & (NVMCTRL_ECCERR_TYPEL_DUAL | NVMCTRL_ECCERR_TYPEH_DUAL)) != 0u ? FLASH_ECC_DUAL : FLASH_ECC_SINGLE;
@@ -193,6 +192,9 @@ static boot_repair_t repair_os_from_mram(void) {
     }
 
     for (uint32_t block = 0; block < reference_header.app_block_count; block++) {
+        if (flash_nvm_timed_out()) {
+            return BOOT_REPAIR_NVM_TIMEOUT; // Every further write would fail at once: stop, and main() resets
+        }
         uint32_t flash_address = FLASH_OS_APP_ADDR + block * IMAGE_BLOCK_SIZE;
         uint32_t mram_address = MRAM_OS_ADDR + FLASH_OS_HEADER_SIZE + block * IMAGE_BLOCK_SIZE;
         watchdog_pet();
@@ -233,7 +235,7 @@ static boot_repair_t repair_os_from_mram(void) {
             boot_record->blocks_unfixed |= block_bit;
         }
     }
-    return BOOT_REPAIR_DONE;
+    return flash_nvm_timed_out() ? BOOT_REPAIR_NVM_TIMEOUT : BOOT_REPAIR_DONE;
 }
 #endif // NO_MRAM
 
@@ -287,7 +289,21 @@ int main(void) {
         }
     }
 
-    boot_record->repair = mram_available ? repair_os_from_mram() : BOOT_REPAIR_NO_MRAM;
+    // A stuck NVM controller only recovers with a reset. So when the repair times out on it, reset and repair again;
+    // if that times out too, reset and skip the repair on the next boot, so a controller that hangs every time can't
+    // loop here (NVM_TIMEOUT_MARK_ADDR in boot_record.h).
+    volatile uint32_t *nvm_timeout_mark = (volatile uint32_t *)NVM_TIMEOUT_MARK_ADDR;
+    const uint32_t mark = *nvm_timeout_mark;
+    *nvm_timeout_mark = 0u;
+    if (mark == NVM_TIMEOUT_MARK_SKIP) {
+        boot_record->repair = BOOT_REPAIR_SKIPPED_NVM_TIMEOUT;
+    } else {
+        boot_record->repair = mram_available ? repair_os_from_mram() : BOOT_REPAIR_NO_MRAM;
+        if (boot_record->repair == BOOT_REPAIR_NVM_TIMEOUT) {
+            *nvm_timeout_mark = mark == NVM_TIMEOUT_MARK_RETRY ? NVM_TIMEOUT_MARK_SKIP : NVM_TIMEOUT_MARK_RETRY;
+            NVIC_SystemReset();
+        }
+    }
     boot_record->mram_status_final = mram_get_status();
 #endif
     go_to_app();

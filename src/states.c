@@ -19,12 +19,7 @@
 #include "task_list.h"
 
 // TRANSITIONS
-
-#define LOW_BATTERY_LEVEL 0.1
-#define RECOVERED_BATTERY_LEVEL 0.1
-#define REFLASH_INTERVAL_MS (1000u * 60u * 60u)
-#define REFLASH_START_TIMEOUT_MS 10000       // Give up if reflash_on_enter's input update hasn't arrived by then
-#define PEROVSKITE_CAPTURE_TIMEOUT_MS 300000 // Give up on a sweep that hasn't finished; a normal one takes about 90 s
+// The thresholds (LOW_BATTERY_LEVEL, REFLASH_INTERVAL_MS, ...) are in states.h
 
 // How long the state machine has been in its current state
 static TickType_t ticks_in_state(const input_t *const input) {
@@ -96,10 +91,17 @@ static state_id_t perovskite_capture_next_state(const input_t *const input) {
 
 // The display task clears override_take_photo in the same input update that sets photo_taken_for_downlink. Waiting for
 // both matters for an override: an earlier photo still waiting for downlink already has photo_taken_for_downlink set
-// (the override replaces that photo)
+// (the override replaces that photo). The photo is taken even if the display can't show the image, and the camera
+// retries a failed capture itself; a capture that fails every attempt still counts as taken. Low power, a pass and the
+// timeout end the state without a photo, so IDLE takes it later; leaving suspends the camera, which abandons any capture
+// in progress, and the display, which turns the OLED off. Every exit goes back to IDLE, which then picks low power or
+// the pass (hub and spoke)
 static state_id_t picture_capture_next_state(const input_t *const input) {
-    // TODO: add timeout?
+    if (power_low(input) || input->uhf_pass_pending || input->sband_pass_pending)
+        return STATE_IDLE;
     if (input->photo_taken_for_downlink && !input->override_take_photo)
+        return STATE_IDLE;
+    if (ticks_in_state(input) >= pdMS_TO_TICKS(PICTURE_CAPTURE_TIMEOUT_MS))
         return STATE_IDLE;
     return STATE_PICTURE_CAPTURE;
 }
@@ -168,8 +170,8 @@ static void picture_capture_on_enter(state_id_t previous_state, const input_t *c
     command_t init_cmd = get_display_init_command();
     status_t status = enqueue_command(&init_cmd);
     if (status != SUCCESS) {
+        // Carry on: the display task photographs the display even if it can't show the image (photograph_display())
         warning("states: failed to enqueue display init command (status %d)\n", status);
-        return; // no point drawing on a display that will not be initialised
     }
 
     // The student's picture uplinked and saved in MRAM (display_store_image()), or the PVDX logo if none has been saved

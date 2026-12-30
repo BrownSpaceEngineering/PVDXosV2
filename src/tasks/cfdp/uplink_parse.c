@@ -5,8 +5,6 @@
 #include "globals.h"
 #include "telemetry/telemetry.h"
 
-_Static_assert(sizeof(UPLINK_CALLSIGN) - 1 == UPLINK_CALLSIGN_LENGTH, "UPLINK_CALLSIGN must be UPLINK_CALLSIGN_LENGTH chars");
-
 // Expected command data size, in bytes, for each command type (the "Size" column of the uplink sheet)
 static const uint32_t command_data_sizes[UPLINK_CMD_COUNT] = {
     [ENABLE_DISABLE_DEVICE] = 3,
@@ -223,16 +221,16 @@ bool uplink_packet_parse(uplink_packet_t *packet, const uint8_t *buf, size_t len
     uplink_reader_t r = {.buf = buf, .size = len};
 
     // ~~~ Preamble ~~~
-    const uint8_t *callsign = consume(&r, UPLINK_CALLSIGN_LENGTH);
+    const uint8_t *callsign = consume(&r, CALLSIGN_LENGTH);
     packet->message_size = get_uint32(&r);
     packet->n_cmds = get_uint16(&r);
     packet->timestamp = get_uint32(&r);
     if (r.overflow) {
         return true; // too short to hold the preamble
     }
-    memcpy(packet->callsign, callsign, UPLINK_CALLSIGN_LENGTH);
+    memcpy(packet->callsign, callsign, CALLSIGN_LENGTH);
 
-    if (memcmp(packet->callsign, UPLINK_CALLSIGN, UPLINK_CALLSIGN_LENGTH) != 0) {
+    if (memcmp(packet->callsign, GROUND_CALLSIGN, CALLSIGN_LENGTH) != 0) {
         return true; // not from our ground station
     }
     if (packet->message_size > len - UPLINK_PREAMBLE_SIZE || packet->n_cmds > UPLINK_MAX_CMDS) {

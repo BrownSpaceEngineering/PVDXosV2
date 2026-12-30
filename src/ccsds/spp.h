@@ -34,7 +34,9 @@
 // Reference: SPP Blue Book pg. 4-2 (primary), pg. 4-7 (secondary, whose contents are mission-defined)
 #define SPP_PRIMARY_HEADER_SIZE 6
 #define SPP_SECONDARY_HEADER_CALLSIGN_SIZE 6
-#define SPP_SECONDARY_HEADER_SIZE (8 + SPP_SECONDARY_HEADER_CALLSIGN_SIZE) // timestamp (4) + boot_timestamp (4) + callsign
+#define SPP_SECONDARY_HEADER_PASSWORD_SIZE 4
+// timestamp (4) + boot_timestamp (4, telemetry) or password (4, telecommand) + callsign (6)
+#define SPP_SECONDARY_HEADER_SIZE (8 + SPP_SECONDARY_HEADER_CALLSIGN_SIZE)
 
 /*
  * TODO:
@@ -71,11 +73,15 @@ typedef struct spp_primary_packet_header {
  * See SPP Blue Book pg. 4-7
  *
  * It is present only when the primary header's secondary_header_flag is set, and is sent as
- * SPP_SECONDARY_HEADER_SIZE octets, in field order, with each integer most significant octet first
+ * SPP_SECONDARY_HEADER_SIZE octets, with each integer most significant octet first. The layout depends on the primary
+ * header's packet_type, and is the same size either way:
+ *   telemetry (downlink):  timestamp (4) | boot_timestamp (4) | callsign (6)
+ *   telecommand (uplink):  timestamp (4) | password (4)       | callsign (6)
  */
 typedef struct spp_secondary_packet_header {
     uint32_t timestamp;
-    uint32_t boot_timestamp;
+    uint32_t boot_timestamp;                              // telemetry only: zeroed by parsing, not sent, in a telecommand
+    uint8_t password[SPP_SECONDARY_HEADER_PASSWORD_SIZE]; // telecommand only (likewise). Sent as-is, in order
     uint8_t callsign[SPP_SECONDARY_HEADER_CALLSIGN_SIZE]; // sent as-is, in order
 } spp_secondary_packet_header_t;
 

@@ -72,3 +72,6 @@ __pycache__/
 
 # generated per run by adcs-c tools/pvdxos/board_run.py
 src/tasks/adcs/adcs_mock_args.h
+
+# The real uplink password, see src/tasks/uhf_radio/uplink_password.h
+uplink_password_secret.h
