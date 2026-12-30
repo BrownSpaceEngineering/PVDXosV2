@@ -90,7 +90,7 @@ static void record_reflash(bool reflashed) {
         record.timestamps[0] = adcs_persist_load_utc(&last_saved_utc) ? last_saved_utc : 0;
         record.count++;
         if (!mram_record_save(MRAM_REGION_BURN_RECORD, REFLASH_RECORD_OFFSET, &record, sizeof(record))) {
-            warning_impl("[!] Could not write the reflash record to every MRAM chip\n");
+            warning_impl("[!] Could not write the reflash record to any MRAM chip\n");
         }
         info_impl("[+] Reflash %lu recorded\n", (unsigned long)record.count);
     }

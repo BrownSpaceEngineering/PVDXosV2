@@ -440,7 +440,7 @@ void telemetry_update_state_inputs(const input_t *inputs);
 /**
  * Updates the MRAM chips' status inside the telemetry cache
  *
- * \param status - what mram_map_status() returned
+ * \param status - the live chip states: from check_mram() at boot, then from mram_map.c whenever they change
  */
 void telemetry_update_mram_status(mram_status_t status);
 

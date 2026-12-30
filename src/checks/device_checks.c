@@ -230,7 +230,8 @@ bool check_gyro(void) {
     return init_gyro_hardware() == SUCCESS;
 }
 
-// Passes only if main.c's mram_map_init() found all three MRAM chips OK (every write goes to all three).
+// Passes only if all three MRAM chips are OK now: as main.c's mram_map_init() found them, less any marked failed or
+// degraded since. Records still save with fewer (mram_record_save()), but with fewer copies.
 // A NO_MRAM build never initializes MRAM, so it fails.
 bool check_mram(void) {
 #ifdef NO_MRAM

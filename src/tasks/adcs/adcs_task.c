@@ -41,8 +41,8 @@
 // How often UTC is saved to MRAM. A reboot loses up to this much time, plus however long the reboot takes.
 #define ADCS_UTC_SAVE_PERIOD_S 60u
 // After a save fails, how long to wait before trying again. MRAM refuses every write in STATE_LOW_POWER_IDLE, so this
-// keeps the first save after it ends from waiting a whole period. It isn't every step because a chip marked failed
-// makes every mram_record_save() report failure, and that shouldn't turn into an MRAM write every 100 ms.
+// keeps the first save after it ends from waiting a whole period. It isn't every step because a save that fails
+// (MRAM refusing writes, or every chip failed) shouldn't turn into an MRAM write every 100 ms.
 #define ADCS_UTC_SAVE_RETRY_S 10u
 // A saved TLE older than this is not restored, since SGP4's error grows by around a km per day
 #define ADCS_TLE_MAX_RESTORE_AGE_DAYS 14.0

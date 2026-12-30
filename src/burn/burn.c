@@ -78,11 +78,11 @@ static void load_record(void) {
 #endif
 }
 
-// Writes the record to all three MRAM modules
+// Writes the record to every MRAM module still working
 static void save_record(void) {
 #ifndef NO_MRAM
     if (!mram_record_save(MRAM_REGION_BURN_RECORD, 0, &record, sizeof(record))) {
-        warning_impl("[!] Could not write the burn record to every MRAM chip\n");
+        warning_impl("[!] Could not write the burn record to any MRAM chip\n");
     }
 #endif
 }

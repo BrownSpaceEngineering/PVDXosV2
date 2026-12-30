@@ -56,7 +56,8 @@ typedef enum {
 
 // mram_init(). Called once, by main.c before the scheduler starts; nothing else may call it or mram_init().
 mram_status_t mram_map_init(void);
-// What mram_map_init() found, for anything that needs to know which chips work
+// Which chips work now: what mram_map_init() found, plus any chip the driver has since marked failed or degraded.
+// Each change is also passed to telemetry as it happens
 mram_status_t mram_map_status(void);
 
 // Read or write `size` bytes at `offset` within `region`. Return false if the range doesn't fit in the region or the
@@ -89,7 +90,8 @@ bool mram_bootloader_copy_read(uint32_t offset, void *data, uint32_t size, mram_
  * a different layout is not, so a payload whose layout changes should also change size or move.
  *
  * mram_record_save() writes the chips one after another, so a reset part way through leaves at most one chip torn.
- * It returns false if any chip's write fails or a chip is already marked failed (it is then skipped).
+ * Chips already marked failed are skipped, and a chip whose write fails is marked failed (and warned about). It returns
+ * true if at least one chip took the record, since mram_record_load() needs only one good copy, and false if none did.
  *
  * mram_record_load() uses the first chip whose copy has the right size and CRC, then writes that copy back to
  * the other two, so one bad chip never leaves the record unprotected. It returns false, with `payload` overwritten,

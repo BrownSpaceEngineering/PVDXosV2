@@ -18,6 +18,7 @@
 #include "image_format.h"
 #include "logging.h"
 #include "state_machine.h"
+#include "telemetry/telemetry.h"
 
 #define MRAM_PAGE_BYTES 256u // The driver's voting unit: mram_read_bytes() sizes must be a multiple of it
 
@@ -71,7 +72,17 @@ static bool lock(void) {
     return true;
 }
 
+// The chip states telemetry last got from here. The driver marks a chip failed (or degraded) as it goes, so after each
+// operation the live states are passed on if they changed: a chip lost after boot shows in the next beacon, not only
+// after a reboot. check_mram() publishes them at boot.
+static mram_status_t published_status = 0;
+
 static void unlock(bool locked) {
+    const mram_status_t status = mram_get_status();
+    if (status != published_status) {
+        published_status = status;
+        telemetry_update_mram_status(status);
+    }
     if (locked) {
         xSemaphoreGive(mutex);
     }
@@ -89,11 +100,9 @@ static bool region_address(mram_region_t region, uint32_t offset, uint32_t size,
     return true;
 }
 
-static mram_status_t init_status = 0;
-
 mram_status_t mram_map_init(void) {
-    init_status = mram_init();
-    return init_status;
+    published_status = mram_init();
+    return published_status;
 }
 
 /*
@@ -140,7 +149,7 @@ static bool read_any_size(uint32_t address, uint8_t *data, uint32_t size) {
 }
 
 mram_status_t mram_map_status(void) {
-    return init_status;
+    return mram_get_status();
 }
 
 bool mram_region_read(mram_region_t region, uint32_t offset, void *data, uint32_t size) {
@@ -234,13 +243,22 @@ bool mram_record_save(mram_region_t region, uint32_t offset, const void *payload
     }
     const mram_record_header_t header = {.size = size, .crc = crc32(payload, size)};
 
+    // Every chip still working gets a copy; one that fails here is marked failed by the driver and skipped from then
+    // on, as one already marked failed is. mram_record_load() takes any chip's copy that passes its CRC, so a single
+    // copy is a saved record: requiring all three would make one dead chip fail every save (2026-12-27 flatsat, MRAM1)
     bool locked = lock();
-    bool all_okay = true;
+    uint8_t copies = 0;
     for (uint8_t mram = 1; mram <= MRAM_CHIP_COUNT; mram++) {
-        all_okay = write_record_to_chip(mram, address, &header, payload) && all_okay;
+        const uint8_t state = get_mram_state(mram_get_status(), mram);
+        const bool was_usable = state == MRAM_STATE_OK || state == MRAM_STATE_DEGRADED;
+        if (write_record_to_chip(mram, address, &header, payload)) {
+            copies++;
+        } else if (was_usable) {
+            warning("mram: MRAM%u failed writing a record at 0x%lx; skipped from now on\n", mram, (unsigned long)address);
+        }
     }
     unlock(locked);
-    return all_okay;
+    return copies > 0;
 }
 
 bool mram_record_load(mram_region_t region, uint32_t offset, void *payload, uint32_t size) {
