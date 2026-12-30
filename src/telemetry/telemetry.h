@@ -11,6 +11,7 @@
 #include "drivers/magnetorquer/magnetorquer_driver.h"
 #include "drivers/mram/mram_driver.h"
 #include "drivers/photodiode/photodiode_driver.h"
+#include "misc/errors/error_log.h"
 #include "states.h"
 
 // Reference: PVDX UHF Uplink/Downlink Summary 3/3/2026
@@ -54,17 +55,16 @@
  *      234   113  ADCS (tel_adcs_data_t; its own table is above that struct)
  *      347    64  command timestamps[16]
  *      411    37  MRAM: status, reflash count, reflash timestamps[8]
- *      448    40  OS errors: codes[8], timestamps[8]
- *      488     4  spare (zeros)
+ *      448    44  OS errors (error_log_t): codes[4], times[4], counts[4] (uint16), total
  *
  * The timestamp and boot timestamp are in the SPP secondary header, not here.
  */
 #define TEL_DOWNLINK_OFF_ADCS 234
 #define TEL_DOWNLINK_ADCS_SIZE 113
-#define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE) // 347
-#define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                 // 411
-#define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)         // 448
-#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + 8 + 8 * 4)            // 488
+#define TEL_DOWNLINK_OFF_COMMANDS (TEL_DOWNLINK_OFF_ADCS + TEL_DOWNLINK_ADCS_SIZE)      // 347
+#define TEL_DOWNLINK_OFF_MRAM (TEL_DOWNLINK_OFF_COMMANDS + 16 * 4)                      // 411
+#define TEL_DOWNLINK_OFF_OS_ERRORS (TEL_DOWNLINK_OFF_MRAM + 1 + 4 + 8 * 4)              // 448
+#define TEL_DOWNLINK_USED_SIZE (TEL_DOWNLINK_OFF_OS_ERRORS + ERROR_LOG_LENGTH * 10 + 4) // 492
 _Static_assert(TEL_DOWNLINK_USED_SIZE <= TELEMETRY_DOWNLINK_SIZE, "the downlink fields don't fit in the downlink");
 
 // Health of a device, sent as one byte
@@ -262,11 +262,6 @@ typedef struct {
 } tel_mram_data_t;
 
 typedef struct {
-    uint8_t error_codes[8]; // last 8 OS errors
-    uint32_t error_timestamps[8];
-} tel_os_error_data_t;
-
-typedef struct {
     uint8_t stage2_slot;    // Stage-2 copy number (1-8), or BOOT_STAGE2_SLOT_*
     uint8_t repair;         // boot_repair_t; BOOT_REPAIR_DONE is 4
     uint64_t blocks_flagged; // Bit n: app block n failed CRC or had a flash ECC error
@@ -288,7 +283,7 @@ typedef struct {
     tel_adcs_data_t adcs;
     uint32_t command_timestamps[16]; // sent timestamps of received commands (sheet: uint16, which can't hold them)
     tel_mram_data_t mram;
-    tel_os_error_data_t os_errors;
+    error_log_t os_errors;
 } tel_downlink_t;
 
 /**
@@ -451,16 +446,6 @@ void telemetry_update_mram_status(mram_status_t status);
  * \param timestamps - unix times of the last 8 of them, newest first
  */
 void telemetry_update_reflashes(uint32_t count, const uint32_t timestamps[8]);
-
-/**
- * Adds an OS error to the telemetry cache. The oldest of the last 8 errors is dropped
- *
- * \param error_code - code of the OS error
- * \param error_timestamp - time of the OS error
- *
- * TODO: NOT CALLED YET: there is no one-byte error code scheme behind fatal()/warning()
- */
-void telemetry_update_os_error(uint8_t error_code, uint32_t error_timestamp);
 
 /**
  * Adds a received command to the telemetry cache. The oldest of the last 16 commands is dropped

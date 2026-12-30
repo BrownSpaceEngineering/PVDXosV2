@@ -213,6 +213,9 @@ static void log_boot_record(void) {
 }
 
 void pvdx_main(void) {
+    // Before anything can warn: keeps the error log the last reset left in backup RAM
+    error_log_init();
+
     /* ---------- HARDWARE & LOGGING INITIALIZATION + BOOTLOADER CHECK ---------- */
 
     /* Initializes MCU, drivers and middleware */

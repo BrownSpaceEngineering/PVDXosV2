@@ -195,15 +195,18 @@ static void serialize_mram(tel_writer_t *w, const tel_mram_data_t *mram) {
     put_uint32s(w, mram->reflash_timestamps, TEL_ARRAY_LEN(mram->reflash_timestamps));
 }
 
-static void serialize_os_errors(tel_writer_t *w, const tel_os_error_data_t *os) {
-    put_bytes(w, os->error_codes, sizeof(os->error_codes));
-    put_uint32s(w, os->error_timestamps, TEL_ARRAY_LEN(os->error_timestamps));
+static void serialize_os_errors(tel_writer_t *w, const error_log_t *os) {
+    put_uint32s(w, os->codes, TEL_ARRAY_LEN(os->codes));
+    put_uint32s(w, os->times, TEL_ARRAY_LEN(os->times));
+    put_uint16s(w, os->counts, TEL_ARRAY_LEN(os->counts));
+    put_uint32(w, os->total);
 }
 
 void telemetry_collect(tel_downlink_t *downlink) {
     taskENTER_CRITICAL();
     *downlink = tel_cache;
     taskEXIT_CRITICAL();
+    error_log_snapshot(&downlink->os_errors);
 }
 
 void telemetry_update_boot_data(const tel_boot_data_t *boot) {
@@ -379,20 +382,6 @@ void telemetry_update_reflashes(uint32_t count, const uint32_t timestamps[8]) {
     taskENTER_CRITICAL();
     tel_cache.mram.reflash_count = count;
     memcpy(tel_cache.mram.reflash_timestamps, timestamps, sizeof(tel_cache.mram.reflash_timestamps));
-    taskEXIT_CRITICAL();
-}
-
-void telemetry_update_os_error(uint8_t error_code, uint32_t error_timestamp) {
-    tel_os_error_data_t *os = &tel_cache.os_errors;
-
-    taskENTER_CRITICAL();
-    for (size_t i = 7; i > 0; i--) {
-        os->error_codes[i] = os->error_codes[i - 1];
-        os->error_timestamps[i] = os->error_timestamps[i - 1];
-    }
-
-    os->error_codes[0] = error_code;
-    os->error_timestamps[0] = error_timestamp;
     taskEXIT_CRITICAL();
 }
 

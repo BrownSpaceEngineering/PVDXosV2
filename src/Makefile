@@ -26,6 +26,7 @@ EXCLUDE_FLAGS := $(foreach dir,$(EXCLUDE_PATHS),-not -path "$(dir)/*")
 # Root of the source tree, and the build directory that mirrors it
 export SRC_DIR := $(PVDXOS_DIR)/src
 export BUILD_DIR := $(PVDXOS_DIR)/build
+export FILE_IDS_MK := $(BUILD_DIR)/file_ids.mk
 
 # Discover all c files in src dir
 SRCS := $(shell find $(SRC_DIR) -name "*.c" $(EXCLUDE_FLAGS))
@@ -231,6 +232,7 @@ size_hint = $(if $(filter test,$(1)),$(TEST_SIZE_HINT))
 # data, bss and stacks don't fit in RAM fails at link time rather than in
 # check_bin_size; catch that here too so test builds still get the hint.
 define child_build
+	@python3 $(PVDXOS_DIR)/scripts/file_ids.py $(BUILD_DIR) $(FILE_IDS_MK)
 	+@set -o pipefail; $(CHILD_MAKE) CFLAGS="$(2)" 2>&1 | tee $(BUILD_LOG) \
 	|| { if grep -q "overflowed by\|will not fit in region" $(BUILD_LOG); then \
 		echo "ERROR: PVDXos does not fit in flash or RAM (see the linker error above)"; \
